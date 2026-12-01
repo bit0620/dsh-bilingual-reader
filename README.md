@@ -133,6 +133,10 @@ npm run dev       # 带示范模型的本地 UI：http://127.0.0.1:4183/dsh-bili
 
 产品形态参考 [Immersive Translate](https://github.com/immersive-translate/immersive-translate)、[陪读蛙 Read Frog](https://github.com/tomode1/read-frog)、[NextAI Translator](https://github.com/nextai-translator/nextai-translator) 和 [Saladict](https://github.com/crimx/ext-saladict)；代码为独立实现，与这些项目没有隶属关系。
 
+## 版本说明
+
+- [v0.1.0](docs/release-v0.1.0.md)：首个版本，网页/文档双语阅读、术语表、缓存、导出与 Agent 工具。
+
 ## License
 
 MIT
