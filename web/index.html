@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>双语阅读 · DSH</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">译</span>
+        <div>
+          <h1>双语阅读</h1>
+          <p>网页与文档的结构化双语对照 · 术语表 · 缓存</p>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button type="button" id="glossary-btn" class="button ghost">术语表 <span id="glossary-count">0</span></button>
+      </div>
+    </header>
+
+    <section class="composer">
+      <form id="read-form" autocomplete="off">
+        <input id="url-input" type="url" placeholder="粘贴网页链接，例如 https://example.com/article" required>
+        <select id="lang-select" aria-label="目标语言"></select>
+        <button type="submit" id="read-btn" class="button primary">读取并翻译</button>
+      </form>
+      <p class="hint" id="ai-hint">正在检查模型…</p>
+      <p class="notice" id="notice" role="status" hidden></p>
+    </section>
+
+    <main class="layout">
+      <aside class="sidebar" aria-label="最近文档">
+        <div class="sidebar-head">
+          <h2>最近</h2>
+          <button type="button" id="refresh-docs" class="icon-button" title="刷新">↻</button>
+        </div>
+        <div id="docs" class="docs"></div>
+      </aside>
+
+      <section class="reader" aria-label="阅读区">
+        <div id="empty" class="empty-state">
+          <div class="empty-mark" aria-hidden="true">译</div>
+          <h2>把网页读成双语</h2>
+          <p>粘贴一个公开文章链接，或让 Agent 调用 <code>bilingual_read_url</code>。代码、公式、链接和表格保持原样，只翻译正文。</p>
+          <ul>
+            <li>对照 / 原文 / 译文三种视图</li>
+            <li>术语表 + 内容哈希缓存，重复段落不再调用模型</li>
+            <li>导出双语 Markdown，保留标题层级与代码块</li>
+          </ul>
+        </div>
+
+        <div id="doc-view" class="doc-view" hidden>
+          <div class="doc-head">
+            <div class="doc-heading">
+              <h2 id="doc-title"></h2>
+              <div class="doc-meta" id="doc-meta"></div>
+            </div>
+            <div class="doc-actions">
+              <div class="view-switch" role="group" aria-label="视图">
+                <button type="button" data-view="bilingual" class="active">对照</button>
+                <button type="button" data-view="original">原文</button>
+                <button type="button" data-view="translation">译文</button>
+              </div>
+              <a id="export-link" class="button" href="#" download>导出双语 Markdown</a>
+              <button type="button" id="retry-btn" class="button" hidden>重试失败段</button>
+              <button type="button" id="delete-btn" class="button danger">删除</button>
+            </div>
+          </div>
+          <div class="progress" aria-hidden="true"><div id="progress-bar"></div></div>
+          <p class="doc-status" id="doc-status"></p>
+          <article id="blocks" class="blocks view-bilingual"></article>
+        </div>
+      </section>
+    </main>
+
+    <dialog id="glossary-dialog" class="dialog">
+      <div class="dialog-head">
+        <h2>术语表</h2>
+        <button type="button" id="glossary-close" class="icon-button" aria-label="关闭">×</button>
+      </div>
+      <p class="dialog-hint">翻译时会强制使用这些译法。示例：token → 令牌。</p>
+      <div id="glossary-list" class="glossary-list"></div>
+      <form id="glossary-form" class="glossary-form" autocomplete="off">
+        <input id="term-source" type="text" placeholder="原文术语" required maxlength="80">
+        <input id="term-target" type="text" placeholder="译法" required maxlength="80">
+        <input id="term-note" type="text" placeholder="备注（可选）" maxlength="160">
+        <button type="submit" class="button primary">添加</button>
+      </form>
+      <p class="notice" id="glossary-notice" role="status" hidden></p>
+    </dialog>
+  </div>
+  <script src="./app.js"></script>
+</body>
+</html>

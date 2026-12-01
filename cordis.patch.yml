@@ -1,0 +1,7 @@
+# dsh-bilingual-reader is a self-contained bundle: it stores documents and the
+# translation cache under ~/.dsh-bilingual-reader, serves its own reading UI on
+# the host's webserver, and registers bilingual_* tools. No MCP row and no
+# credentials are involved.
+- insert:
+    - id: dsh-bilingual-reader
+      name: dsh-bilingual-reader

@@ -1,0 +1,78 @@
+{
+  "name": "dsh-bilingual-reader",
+  "version": "0.1.0",
+  "description": "面向 DeepSeek Harness 的双语阅读工作台：网页/文档 → 结构保留的双语对照，术语表与翻译缓存。",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": {
+      "default": "./client/client.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "src",
+    "client",
+    "web",
+    "docs",
+    "cordis.patch.yml",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [],
+      "platform": "web"
+    }
+  },
+  "engines": {
+    "node": ">=22.12.0",
+    "dsh": ">=0.2.0 <0.3.0"
+  },
+  "scripts": {
+    "pretest": "npm run build:client",
+    "test": "node --test",
+    "verify": "node scripts/verify.mjs",
+    "dev": "node scripts/dev-server.mjs",
+    "build:client": "node scripts/build-client.mjs",
+    "prepare": "node scripts/build-client.mjs"
+  },
+  "dependencies": {
+    "@mozilla/readability": "^0.6.0",
+    "iconv-lite": "^0.7.0",
+    "linkedom": "^0.18.15",
+    "marked": "^18.3.0",
+    "sanitize-html": "^2.18.2",
+    "turndown": "^7.2.5",
+    "turndown-plugin-gfm": "^1.0.2",
+    "undici": "^7.30.2"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "bilingual",
+    "translation",
+    "reader",
+    "immersive-translate",
+    "glossary",
+    "markdown"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Bit0620/dsh-bilingual-reader.git"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

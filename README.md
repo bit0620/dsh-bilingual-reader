@@ -1,0 +1,138 @@
+# DSH 双语阅读
+
+**中文** | [English](README.en.md)
+
+> **把网页读成双语：原文和译文贴着排，代码、公式、链接和表格保持原样。** 面向 DeepSeek Harness 的本地优先阅读工作台。
+
+[![test](https://github.com/bit0620/dsh-bilingual-reader/actions/workflows/test.yml/badge.svg)](https://github.com/bit0620/dsh-bilingual-reader/actions/workflows/test.yml)
+[![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![node](https://img.shields.io/badge/node-%3E%3D22.12-2f6f4f)](package.json)
+
+![双语阅读界面：左原文、右译文，代码块保持原样，术语表与缓存](docs/demo.jpg)
+
+## 为什么做这个
+
+DSH 里已经有 297 个和翻译相关的插件，但大多只覆盖一个入口：选中文本翻译、助手回复翻译、PDF 翻译，或者论文/书籍阅读。**没有一个把“任意网页文章 → 干净正文 → 段落级双语 → 术语表 → 缓存 → 导出 → Agent 工具”这条链路做完整。**
+
+这个插件复刻的是 Immersive Translate / 陪读蛙最核心的体验，但按 DSH 的方式做：
+
+- **双语贴着原文**：每段原文下方就是译文，不跳转到另一个翻译窗口。
+- **保结构**：代码块、行内代码、公式、链接 URL、表格、标题层级不翻译；模型丢失保护片段会被检测并重试。
+- **省 token**：多段合并成一次请求；按“原文 + 目标语言 + 术语表哈希”缓存，重复段落不再调用模型。
+- **可沉淀**：术语表强制统一译法；双语 Markdown 可导出；Agent 可以读写同一份数据。
+- **本地优先**：数据在 `~/.dsh-bilingual-reader/`，不发送遥测，不引入独立 API key。
+
+## 安装
+
+要求 **DSH >= 0.2.0 < 0.3.0**、**Node.js >= 22.12**。
+
+从 npm 安装（发布后）：
+
+```sh
+dsh plugin --profile web add dsh-bilingual-reader
+```
+
+直接从 GitHub 安装：
+
+```sh
+dsh plugin --profile web add github:Bit0620/dsh-bilingual-reader
+```
+
+本地开发：
+
+```sh
+dsh plugin --profile web add file:C:/path/to/dsh-bilingual-reader
+```
+
+安装后重启 DSH，侧栏会出现“双语阅读”。插件使用 **DSH 默认模型**，不需要额外配置 API key；如果 profile 没有可用模型，界面会提示，已翻译的文档仍可浏览。
+
+## 使用
+
+### 侧栏
+
+粘贴公开网页链接，选择目标语言（简体中文 / 繁體中文 / English / 日本語 / 한국어），点击“读取并翻译”。
+
+- **对照**：左原文、右译文。
+- **原文** / **译文**：单栏阅读。
+- **术语表**：添加 `token → 令牌` 这类术语，翻译时强制使用。
+- **导出双语 Markdown**：保留标题、列表、表格和代码块。
+- 失败的段落可以“重试失败段”，不会重跑已完成的段落。
+
+### 命令
+
+```sh
+/bilingual https://example.com/article
+/bilingual https://example.com/article zh-TW
+```
+
+命令会立即返回文档 id，翻译在后台进行，可在侧栏查看进度。
+
+### Agent 工具
+
+| 工具 | 作用 |
+| --- | --- |
+| `bilingual_read_url` | 抓取公开网页、提取正文、翻译并保存双语文档；默认等待完成，长文可 `wait=false` |
+| `bilingual_translate` | 翻译一段 Markdown/纯文本；`bilingual=true` 返回原文 + 译文 |
+| `bilingual_status` | 查看文档进度、失败段落和部分译文 |
+| `bilingual_glossary` | 术语表 list / add / remove |
+
+## 工作原理
+
+1. `fetchHtml` 抓取页面：手动重定向、逐跳 SSRF 校验、DNS rebinding 防护、GBK/Big5 字符集检测。
+2. Readability 抽取正文，Turndown 转成 Markdown。
+3. `segmentMarkdown` 按块切分：标题、段落、列表、表格、引用可翻译；代码块、分隔线、纯图片跳过。
+4. `protectInline` 把行内代码、LaTeX、链接 URL、裸 URL、HTML 标签替换成 `⟦n⟧` 占位符。
+5. 默认每 6 段 / 3500 字符合并成一次模型请求，要求返回同序 JSON 数组；失败拆成单段重试。
+6. 译文恢复占位符；标题补回 `#` 前缀；按内容哈希写入缓存。
+7. 文档写入 `~/.dsh-bilingual-reader/docs/<id>/`，前端渲染对照视图，导出时生成双语 Markdown。
+
+## 配置
+
+| 环境变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `DSH_BILINGUAL_READER_DIR` | `~/.dsh-bilingual-reader` | 数据目录 |
+| `DSH_BILINGUAL_TARGET_LANG` | `zh-CN` | 默认目标语言 |
+| `DSH_BILINGUAL_BATCH_BLOCKS` | `6` | 每次请求最多段落数 |
+| `DSH_BILINGUAL_BATCH_CHARS` | `3500` | 每次请求最多字符数 |
+| `DSH_BILINGUAL_MAX_BLOCKS` | `400` | 单篇最多段落数 |
+| `DSH_BILINGUAL_MAX_BYTES` | `5242880` | 页面大小上限 |
+| `DSH_BILINGUAL_TIMEOUT_MS` | `20000` | 抓取超时 |
+| `DSH_BILINGUAL_PROXY` | 环境代理 | 抓取代理 |
+| `DSH_BILINGUAL_ALLOW_PRIVATE` | `0` | 允许抓取内网（仅测试） |
+| `DSH_BILINGUAL_BLOCK_FAKE_IP` | `0` | 拒绝 198.18/15 fake-IP（会破坏 Clash TUN） |
+
+## 安全与隐私
+
+- 只接受 http/https；拒绝回环、私网、链路本地、CGNAT、组播、云 metadata 地址；每次重定向重新校验。
+- 页面渲染使用 `sanitize-html` 白名单；HTTP 路由只允许回环请求。
+- 不上传正文，不发送遥测；模型调用走 DSH 已配置的 provider。
+- 缓存和术语表都是本地 JSON，可直接备份或删除。
+
+## 限制
+
+- 只支持公开页面；登录墙、SPA、反爬页可能提取失败，会提示改用粘贴正文。
+- 第一版不做 PDF / EPUB / DOCX 版面翻译；PDF 可以先用其他工具转 Markdown。
+- 不翻译助手回复（已有 `dsh-bilingual` / `dsh-think-translate` 覆盖），专注网页与文档阅读。
+- 翻译质量取决于 DSH 默认模型；批量解析失败会自动降级到单段。
+- 缓存按段落命中，跨文档共享；修改术语表会产生新的缓存键。
+
+## 开发
+
+```sh
+npm install
+npm test          # 34 项单测：切分、保护、提示词、缓存、术语表、安全、store/translator
+npm run verify    # 本地 HTTP fixture → 抓取 → 翻译 → 导出 → 缓存
+npm run dev       # 带示范模型的本地 UI：http://127.0.0.1:4183/dsh-bilingual-reader/
+```
+
+`npm run dev` 的示范文章：`http://127.0.0.1:4183/demo-article.html`。
+
+架构与数据格式见 [docs/architecture.md](docs/architecture.md)。
+
+## 灵感与致谢
+
+产品形态参考 [Immersive Translate](https://github.com/immersive-translate/immersive-translate)、[陪读蛙 Read Frog](https://github.com/tomode1/read-frog)、[NextAI Translator](https://github.com/nextai-translator/nextai-translator) 和 [Saladict](https://github.com/crimx/ext-saladict)；代码为独立实现，与这些项目没有隶属关系。
+
+## License
+
+MIT

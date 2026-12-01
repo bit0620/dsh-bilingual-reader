@@ -1,0 +1,316 @@
+import fs from 'node:fs/promises'
+import { join } from 'node:path'
+import { TranslationCache } from './cache.js'
+import { normalizeTargetLang, targetLanguageName } from './config.js'
+import { parseArticle } from './extract.js'
+import { fetchHtml } from './fetch.js'
+import { Glossary } from './glossary.js'
+import { bilingualMarkdown, segmentMarkdown } from './segment.js'
+import { Translator } from './translator.js'
+import { nowIso, readJson, sha256, writeJsonAtomic, writeTextAtomic } from './util.js'
+
+const TERMINAL = new Set(['done', 'partial', 'failed', 'interrupted'])
+const ID_PATTERN = /^[a-z0-9-]+$/i
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+export class BilingualStore {
+  constructor(config, { complete = null } = {}) {
+    this.config = config
+    this.dir = config.dir
+    this.docsDir = join(config.dir, 'docs')
+    this.cache = new TranslationCache({ file: join(config.dir, 'cache.json'), limit: config.cacheLimit })
+    this.glossary = new Glossary({ file: join(config.dir, 'glossary.json'), limit: config.glossaryLimit })
+    this.translator = new Translator({
+      config,
+      cache: this.cache,
+      glossary: this.glossary,
+      complete,
+    })
+    this.jobs = new Map()
+    this.loaded = false
+    this.readyPromise = null
+  }
+
+  get aiEnabled() {
+    return this.translator.enabled
+  }
+
+  docDir(id) {
+    if (!ID_PATTERN.test(String(id ?? ''))) throw new Error('无效的文档 id')
+    return join(this.docsDir, String(id))
+  }
+
+  docFile(id) {
+    return join(this.docDir(id), 'doc.json')
+  }
+
+  async ready() {
+    if (this.loaded) return
+    if (this.readyPromise !== null) return this.readyPromise
+    this.readyPromise = (async () => {
+      await fs.mkdir(this.docsDir, { recursive: true })
+      await this.cache.ready()
+      await this.glossary.ready()
+      await this.recover()
+      this.loaded = true
+    })().catch(error => {
+      this.readyPromise = null
+      throw error
+    })
+    return this.readyPromise
+  }
+
+  async recover() {
+    let entries = []
+    try {
+      entries = await fs.readdir(this.docsDir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      const doc = await this.getDoc(entry.name)
+      if (doc !== null && doc.status === 'running') {
+        doc.status = 'interrupted'
+        doc.error = '进程重启，翻译已中断；可以在界面里重试'
+        await this.saveDoc(doc)
+      }
+    }
+  }
+
+  async createDocFromUrl(url, options = {}) {
+    await this.ready()
+    const targetLang = normalizeTargetLang(options.targetLang, this.config.targetLang)
+    const fetched = await fetchHtml(url, this.config, { signal: options.signal })
+    const article = parseArticle(fetched.html, {
+      url: fetched.finalUrl,
+      maxMarkdownChars: this.config.maxMarkdownChars,
+    })
+    if (article.ok !== true) throw new Error(article.reason)
+    return this.createDoc({
+      markdown: article.markdown,
+      title: article.title,
+      url: fetched.finalUrl,
+      meta: {
+        siteName: article.siteName,
+        byline: article.byline,
+        published: article.published,
+        lang: article.lang,
+        excerpt: article.excerpt,
+        wordCount: article.wordCount,
+        charCount: article.charCount,
+        canonicalUrl: article.canonicalUrl,
+        requestedUrl: url,
+        fetchedAt: nowIso(),
+        httpStatus: fetched.status,
+        charset: fetched.charset,
+        bytes: fetched.bytes,
+        contentType: fetched.contentType,
+      },
+    }, { targetLang })
+  }
+
+  async createDoc({ markdown, title, url = '', meta = {} }, options = {}) {
+    await this.ready()
+    const targetLang = normalizeTargetLang(options.targetLang, this.config.targetLang)
+    const { blocks, truncated } = segmentMarkdown(markdown, { maxBlocks: this.config.maxBlocks })
+    if (blocks.length === 0) throw new Error('正文为空，无法创建双语文档')
+    const id = sha256(`${url}\u0000${title}\u0000${Date.now()}\u0000${Math.random()}`).slice(0, 12)
+    const translatable = blocks.filter(block => block.translatable).length
+    const doc = {
+      schemaVersion: 1,
+      id,
+      title: title || '未命名文章',
+      url,
+      targetLang,
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+      status: 'pending',
+      error: '',
+      progress: 0,
+      truncated: Boolean(truncated || meta.truncated),
+      meta: { ...meta },
+      stats: {
+        requests: 0,
+        cacheHits: 0,
+        blocks: blocks.length,
+        translatable,
+        done: 0,
+        cached: 0,
+        failed: 0,
+        pending: translatable,
+        chars: markdown.length,
+        translatedChars: 0,
+      },
+      blocks: blocks.map((block, index) => ({
+        id: index,
+        type: block.type,
+        original: block.original,
+        translatable: block.translatable,
+        translation: '',
+        status: block.translatable ? 'pending' : 'skipped',
+        warning: '',
+        error: '',
+      })),
+    }
+    await writeTextAtomic(join(this.docDir(id), 'article.md'), markdown)
+    await this.saveDoc(doc)
+    return doc
+  }
+
+  async saveDoc(doc) {
+    doc.updatedAt = nowIso()
+    await writeJsonAtomic(this.docFile(doc.id), doc)
+  }
+
+  async getDoc(id) {
+    try {
+      const doc = await readJson(this.docFile(id), null)
+      if (doc === null || typeof doc !== 'object' || !Array.isArray(doc.blocks)) return null
+      return doc
+    } catch {
+      return null
+    }
+  }
+
+  async listDocs(options = {}) {
+    await this.ready()
+    const limit = options.limit ?? 30
+    let entries = []
+    try {
+      entries = await fs.readdir(this.docsDir, { withFileTypes: true })
+    } catch {
+      return []
+    }
+    const docs = []
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      const doc = await this.getDoc(entry.name)
+      if (doc === null) continue
+      docs.push({
+        id: doc.id,
+        title: doc.title,
+        url: doc.url,
+        siteName: doc.meta?.siteName ?? '',
+        targetLang: doc.targetLang,
+        status: doc.status,
+        progress: doc.progress ?? 0,
+        createdAt: doc.createdAt,
+        updatedAt: doc.updatedAt,
+        stats: doc.stats,
+      })
+    }
+    docs.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    return docs.slice(0, limit)
+  }
+
+  async deleteDoc(id) {
+    await fs.rm(this.docDir(id), { recursive: true, force: true })
+    this.jobs.delete(id)
+  }
+
+  /**
+   * Start a translation in the background. Returns the doc immediately; callers
+   * can poll with waitForJob or re-read getDoc. The job is kept in memory only;
+   * a restart marks the doc interrupted during recover().
+   */
+  async startJob(idOrDoc) {
+    const doc = typeof idOrDoc === 'string' ? await this.getDoc(idOrDoc) : idOrDoc
+    if (doc === null || doc === undefined) throw new Error('找不到文档')
+    if (doc.status === 'done') return doc
+    if (this.jobs.has(doc.id)) return doc
+
+    const job = { startedAt: nowIso(), promise: null }
+    job.promise = (async () => {
+      try {
+        await this.translator.translateDoc(doc, {
+          onProgress: async current => {
+            await this.saveDoc(current)
+          },
+        })
+      } catch (error) {
+        doc.status = 'failed'
+        doc.error = error instanceof Error ? error.message : String(error)
+      }
+      this.translator.refreshStats(doc)
+      await this.saveDoc(doc)
+      this.jobs.delete(doc.id)
+    })().catch(() => {})
+    this.jobs.set(doc.id, job)
+    return doc
+  }
+
+  async waitForJob(id, options = {}) {
+    const timeoutMs = options.timeoutMs ?? 120_000
+    const intervalMs = options.intervalMs ?? 300
+    const deadline = Date.now() + timeoutMs
+    let doc = await this.getDoc(id)
+    if (doc === null) throw new Error('找不到文档')
+    while (!TERMINAL.has(doc.status) && Date.now() < deadline) {
+      await sleep(intervalMs)
+      doc = await this.getDoc(id)
+      if (doc === null) throw new Error('文档已被删除')
+    }
+    return doc
+  }
+
+  async retryDoc(id) {
+    const doc = await this.getDoc(id)
+    if (doc === null) throw new Error('找不到文档')
+    for (const block of doc.blocks) {
+      if (block.translatable && block.status !== 'done' && block.status !== 'cached') {
+        block.status = 'pending'
+        block.error = ''
+        block.warning = ''
+      }
+    }
+    doc.status = 'pending'
+    doc.error = ''
+    this.translator.refreshStats(doc)
+    await this.saveDoc(doc)
+    await this.startJob(doc)
+    return doc
+  }
+
+  async exportMarkdown(id) {
+    const doc = await this.getDoc(id)
+    if (doc === null) throw new Error('找不到文档')
+    const lines = [
+      `# ${doc.title}`,
+      '',
+      `> 原文：${doc.url || '（本地文本）'}`,
+      `> 目标语言：${targetLanguageName(doc.targetLang)}`,
+      `> 生成时间：${nowIso()}`,
+      '',
+      '---',
+      '',
+      bilingualMarkdown(doc.blocks),
+      '',
+    ]
+    return lines.join('\n')
+  }
+
+  async translateText(text, options = {}) {
+    await this.ready()
+    const value = String(text ?? '')
+    if (value.length > this.config.maxTranslateChars) {
+      throw new Error(`文本超过 ${this.config.maxTranslateChars} 字符上限`)
+    }
+    return this.translator.translateText(value, {
+      targetLang: normalizeTargetLang(options.targetLang, this.config.targetLang),
+      title: options.title,
+      signal: options.signal,
+    })
+  }
+
+  stats() {
+    return {
+      jobs: this.jobs.size,
+      cache: this.cache.stats(),
+      glossary: this.glossary.list().length,
+    }
+  }
+}

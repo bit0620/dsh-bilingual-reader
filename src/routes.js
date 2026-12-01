@@ -1,0 +1,317 @@
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { TARGET_LANGUAGES } from './config.js'
+import { renderMarkdown } from './extract.js'
+
+export const PREFIX = '/dsh-bilingual-reader'
+const API_PREFIX = `${PREFIX}/api`
+
+const STATIC_FILES = new Map([
+  ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/index.html', ['index.html', 'text/html; charset=utf-8']],
+  ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/style.css', ['style.css', 'text/css; charset=utf-8']],
+  ['/favicon.svg', ['favicon.svg', 'image/svg+xml']],
+])
+
+const CSP = [
+  "default-src 'self'",
+  "img-src 'self' https: data:",
+  "style-src 'self' 'unsafe-inline'",
+  "script-src 'self'",
+  "connect-src 'self'",
+  "frame-ancestors 'self'",
+  "base-uri 'none'",
+  "form-action 'self'",
+].join('; ')
+
+function isLoopbackRequest(req) {
+  const address = req.socket?.remoteAddress
+  if (address !== '127.0.0.1' && address !== '::1' && address !== '::ffff:127.0.0.1') return false
+  const host = req.headers?.host
+  if (typeof host !== 'string') return false
+  let parsedHost
+  try {
+    parsedHost = new URL(`http://${host}`)
+  } catch {
+    return false
+  }
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(parsedHost.hostname)) return false
+  if (req.headers['sec-fetch-site'] === 'cross-site') return false
+  const origin = req.headers.origin
+  if (origin === undefined) return true
+  try {
+    return new URL(origin).host === parsedHost.host
+  } catch {
+    return false
+  }
+}
+
+function commonHeaders(contentType) {
+  return {
+    'content-type': contentType,
+    'cache-control': 'no-store',
+    'referrer-policy': 'no-referrer',
+    'x-content-type-options': 'nosniff',
+    'content-security-policy': CSP,
+  }
+}
+
+function writeJson(res, status, body) {
+  res.writeHead(status, commonHeaders('application/json; charset=utf-8'))
+  res.end(JSON.stringify(body))
+}
+
+function writeError(res, status, message) {
+  writeJson(res, status, { ok: false, error: message })
+}
+
+async function readJsonBody(req, maxBytes = 1024 * 1024) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > maxBytes) throw new Error('请求体过大')
+    chunks.push(chunk)
+  }
+  if (chunks.length === 0) return {}
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    return parsed !== null && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    throw new Error('请求体不是合法 JSON')
+  }
+}
+
+function decodeSegment(value) {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+function summarizeDoc(doc) {
+  return {
+    id: doc.id,
+    title: doc.title,
+    url: doc.url,
+    siteName: doc.meta?.siteName ?? '',
+    targetLang: doc.targetLang,
+    status: doc.status,
+    error: doc.error,
+    progress: doc.progress ?? 0,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+    truncated: doc.truncated === true,
+    stats: doc.stats,
+  }
+}
+
+function decorateBlocks(blocks) {
+  return blocks.map(block => ({
+    ...block,
+    originalHtml: renderMarkdown(block.original),
+    translationHtml: block.translation ? renderMarkdown(block.translation) : '',
+  }))
+}
+
+function decorateDoc(doc) {
+  return { ...summarizeDoc(doc), meta: doc.meta, blocks: decorateBlocks(doc.blocks) }
+}
+
+async function serveStatic(res, webDir, rest) {
+  const file = STATIC_FILES.get(rest)
+  if (file === undefined) {
+    writeError(res, 404, 'not found')
+    return
+  }
+  const [name, contentType] = file
+  try {
+    const body = await readFile(join(webDir, name))
+    res.writeHead(200, commonHeaders(contentType))
+    res.end(body)
+  } catch (error) {
+    writeError(res, 500, `读取界面文件失败：${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+async function handleApi(req, res, url, store) {
+  await store.ready()
+  const rest = url.pathname.slice(API_PREFIX.length)
+  const segments = rest.split('/').filter(Boolean)
+  const method = req.method ?? 'GET'
+
+  if (segments.length === 0) {
+    writeError(res, 404, 'not found')
+    return
+  }
+
+  if (segments[0] === 'health' && segments.length === 1) {
+    if (method !== 'GET') return writeError(res, 405, 'method not allowed')
+    const stats = store.stats()
+    return writeJson(res, 200, {
+      ok: true,
+      name: 'dsh-bilingual-reader',
+      dir: store.dir,
+      ai: store.aiEnabled,
+      targetLang: store.config.targetLang,
+      languages: TARGET_LANGUAGES,
+      cache: stats.cache,
+      glossary: stats.glossary,
+    })
+  }
+
+  if (segments[0] === 'stats' && segments.length === 1) {
+    if (method !== 'GET') return writeError(res, 405, 'method not allowed')
+    return writeJson(res, 200, { ok: true, ...store.stats() })
+  }
+
+  if (segments[0] === 'read' && segments.length === 1) {
+    if (method !== 'POST') return writeError(res, 405, 'method not allowed')
+    const body = await readJsonBody(req)
+    if (typeof body.url !== 'string' || body.url.trim() === '') {
+      return writeError(res, 400, '缺少 url')
+    }
+    try {
+      const doc = await store.createDocFromUrl(body.url.trim(), { targetLang: body.targetLang })
+      await store.startJob(doc)
+      return writeJson(res, 200, { ok: true, doc: summarizeDoc(doc) })
+    } catch (error) {
+      return writeError(res, 400, error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  if (segments[0] === 'translate' && segments.length === 1) {
+    if (method !== 'POST') return writeError(res, 405, 'method not allowed')
+    const body = await readJsonBody(req)
+    if (typeof body.text !== 'string' || body.text.trim() === '') {
+      return writeError(res, 400, '缺少 text')
+    }
+    try {
+      const doc = await store.translateText(body.text, { targetLang: body.targetLang })
+      return writeJson(res, 200, {
+        ok: true,
+        doc: {
+          title: '即时翻译',
+          targetLang: doc.targetLang,
+          status: doc.status,
+          error: doc.error,
+          progress: doc.progress,
+          stats: doc.stats,
+          blocks: decorateBlocks(doc.blocks),
+        },
+      })
+    } catch (error) {
+      return writeError(res, 400, error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  if (segments[0] === 'docs') {
+    if (segments.length === 1 && method === 'GET') {
+      const limit = Number(url.searchParams.get('limit') ?? 30)
+      return writeJson(res, 200, {
+        ok: true,
+        docs: await store.listDocs({ limit: Number.isFinite(limit) ? limit : 30 }),
+      })
+    }
+    if (segments.length === 2) {
+      const id = decodeSegment(segments[1])
+      if (method === 'GET') {
+        const doc = await store.getDoc(id)
+        if (doc === null) return writeError(res, 404, '找不到文档')
+        return writeJson(res, 200, { ok: true, doc: decorateDoc(doc) })
+      }
+      if (method === 'DELETE') {
+        try {
+          await store.deleteDoc(id)
+          return writeJson(res, 200, { ok: true })
+        } catch (error) {
+          return writeError(res, 400, error instanceof Error ? error.message : String(error))
+        }
+      }
+      return writeError(res, 405, 'method not allowed')
+    }
+    if (segments.length === 3 && method === 'POST' && segments[2] === 'retry') {
+      const id = decodeSegment(segments[1])
+      try {
+        const doc = await store.retryDoc(id)
+        return writeJson(res, 200, { ok: true, doc: summarizeDoc(doc) })
+      } catch (error) {
+        return writeError(res, 400, error instanceof Error ? error.message : String(error))
+      }
+    }
+    if (segments.length === 3 && method === 'GET' && segments[2] === 'export') {
+      const id = decodeSegment(segments[1])
+      try {
+        const markdown = await store.exportMarkdown(id)
+        res.writeHead(200, {
+          ...commonHeaders('text/markdown; charset=utf-8'),
+          'content-disposition': `attachment; filename="${id}.bilingual.md"`,
+        })
+        res.end(markdown)
+      } catch (error) {
+        writeError(res, 404, error instanceof Error ? error.message : String(error))
+      }
+      return
+    }
+  }
+
+  if (segments[0] === 'glossary' && segments.length === 1) {
+    if (method === 'GET') {
+      return writeJson(res, 200, { ok: true, terms: store.glossary.list() })
+    }
+    if (method === 'POST') {
+      const body = await readJsonBody(req)
+      try {
+        if (body.action === 'add') {
+          store.glossary.add(body.source, body.target, body.note)
+        } else if (body.action === 'remove') {
+          store.glossary.remove(body.source)
+        } else {
+          return writeError(res, 400, 'action 只支持 add / remove')
+        }
+        await store.glossary.flush()
+        return writeJson(res, 200, { ok: true, terms: store.glossary.list() })
+      } catch (error) {
+        return writeError(res, 400, error instanceof Error ? error.message : String(error))
+      }
+    }
+    return writeError(res, 405, 'method not allowed')
+  }
+
+  writeError(res, 404, 'not found')
+}
+
+export function createRoutes({ store, webDir }) {
+  return [{
+    kind: 'prefix',
+    path: PREFIX,
+    handler: async (req, res) => {
+      if (!isLoopbackRequest(req)) {
+        writeError(res, 403, 'forbidden: loopback-only')
+        return
+      }
+      const url = new URL(req.url ?? '/', 'http://localhost')
+
+      if (url.pathname === API_PREFIX || url.pathname.startsWith(`${API_PREFIX}/`)) {
+        try {
+          await handleApi(req, res, url, store)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          writeError(res, 500, message)
+        }
+        return
+      }
+
+      if (url.pathname === PREFIX) {
+        res.writeHead(302, { location: `${PREFIX}/${url.search}` })
+        res.end()
+        return
+      }
+
+      const rest = url.pathname.slice(PREFIX.length) || '/'
+      await serveStatic(res, webDir, rest)
+    },
+  }]
+}
