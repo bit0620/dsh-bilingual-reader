@@ -44,7 +44,7 @@ async function replaceFile(temp, file, content) {
 export async function writeJsonAtomic(file, value) {
   await fs.mkdir(path.dirname(file), { recursive: true })
   const content = `${JSON.stringify(value, null, 2)}\n`
-  const temp = `${file}.tmp-${process.pid}-${Date.now()}`
+  const temp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   await fs.writeFile(temp, content, 'utf8')
   await replaceFile(temp, file, content)
 }
@@ -52,7 +52,7 @@ export async function writeJsonAtomic(file, value) {
 export async function writeTextAtomic(file, text) {
   await fs.mkdir(path.dirname(file), { recursive: true })
   const content = String(text ?? '')
-  const temp = `${file}.tmp-${process.pid}-${Date.now()}`
+  const temp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   await fs.writeFile(temp, content, 'utf8')
   await replaceFile(temp, file, content)
 }

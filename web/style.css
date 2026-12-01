@@ -398,6 +398,19 @@ select {
 .blocks.view-translation .orig { display: none; }
 .blocks.view-translation .trans { padding-left: 0; border-left: 0; }
 
+/* Default reading mode: the translation sits directly under each paragraph. */
+.blocks.view-inline .block {
+  display: block;
+  padding: 18px 0;
+}
+.blocks.view-inline .trans {
+  margin-top: 10px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 10px 10px 0;
+  background: var(--accent-soft);
+}
+
 .dialog {
   width: min(560px, calc(100vw - 40px));
   border: 1px solid var(--border);

@@ -192,13 +192,24 @@ export class Translator {
       maxBlocks: this.config.batchBlocks,
       maxChars: this.config.batchChars,
     })
-
-    for (const batch of batches) {
-      if (options.signal?.aborted) throw new Error('翻译已取消')
-      await this.translateBatch(doc, batch, { glossaryTerms, glossaryHash, signal: options.signal })
-      this.refreshStats(doc)
-      await options.onProgress?.(doc)
+    const concurrency = Math.min(4, Math.max(1, Number(this.config.concurrency) || 1))
+    let nextBatch = 0
+    const worker = async () => {
+      while (true) {
+        if (options.signal?.aborted) throw new Error('翻译已取消')
+        const index = nextBatch
+        nextBatch += 1
+        if (index >= batches.length) return
+        await this.translateBatch(doc, batches[index], { glossaryTerms, glossaryHash, signal: options.signal })
+        this.refreshStats(doc)
+        await options.onProgress?.(doc)
+      }
     }
+    const settled = await Promise.allSettled(
+      Array.from({ length: Math.min(concurrency, batches.length) }, () => worker()),
+    )
+    const failure = settled.find(result => result.status === 'rejected')
+    if (failure !== undefined) throw failure.reason
 
     this.refreshStats(doc)
     if (doc.stats.translatable === 0) doc.status = 'done'
@@ -255,9 +266,16 @@ export class Translator {
         const retried = await this.translateSingle(doc, item, context, { retryOnly: true })
         if (retried) continue
         restored = item.protection.restore(value)
-        item.block.warning = `模型丢失了保护片段：${restored.missing.length}`
+        this.finishBlock(
+          doc,
+          item.block,
+          restored.text,
+          context.glossaryHash,
+          `模型丢失了保护片段：${restored.missing.length}`,
+        )
+        continue
       }
-      this.finishBlock(doc, item.block, restored.text)
+      this.finishBlock(doc, item.block, restored.text, context.glossaryHash)
     }
   }
 
@@ -278,10 +296,13 @@ export class Translator {
       const values = parseBatchResponse(result.text, 1)
       const restored = item.protection.restore(values[0] ?? '')
       if (restored.text.trim() === '') throw new Error('译文为空')
-      if (restored.missing.length > 0) {
-        item.block.warning = `模型丢失了保护片段：${restored.missing.length}`
-      }
-      this.finishBlock(doc, item.block, restored.text)
+      this.finishBlock(
+        doc,
+        item.block,
+        restored.text,
+        context.glossaryHash,
+        restored.missing.length > 0 ? `模型丢失了保护片段：${restored.missing.length}` : '',
+      )
       return true
     } catch (error) {
       if (options.retryOnly) return false
@@ -291,7 +312,7 @@ export class Translator {
     }
   }
 
-  finishBlock(doc, block, translation) {
+  finishBlock(doc, block, translation, glossaryHash = this.glossary.hash(), warning = '') {
     const text = ensureHeadingPrefix(block.original, translation).trim()
     if (text === '') {
       block.status = 'failed'
@@ -301,7 +322,8 @@ export class Translator {
     block.translation = text
     block.status = 'done'
     block.error = ''
-    const key = this.cache.key(block.original, doc.targetLang, this.glossary.hash())
+    block.warning = warning
+    const key = this.cache.key(block.original, doc.targetLang, glossaryHash)
     this.cache.set(key, text)
   }
 

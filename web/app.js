@@ -1,16 +1,33 @@
 const API = '/dsh-bilingual-reader/api'
+const VIEW_KEY = 'dsh-bilingual-reader:view'
+const VIEWS = new Set(['inline', 'bilingual', 'original', 'translation'])
 
 const $ = (selector, root = document) => root.querySelector(selector)
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)]
+
+function storedView() {
+  try {
+    const value = localStorage.getItem(VIEW_KEY)
+    if (VIEWS.has(value)) return value
+  } catch {
+    // localStorage can be unavailable in hardened webviews; default is fine.
+  }
+  return 'inline'
+}
 
 const state = {
   health: null,
   docs: [],
   doc: null,
-  view: 'bilingual',
+  view: storedView(),
   poll: null,
   busy: false,
   glossary: [],
+}
+
+const rendered = {
+  docId: null,
+  signatures: [],
 }
 
 const els = {
@@ -140,7 +157,7 @@ function startPolling() {
     try {
       const data = await api(`/docs/${encodeURIComponent(state.doc.id)}`)
       state.doc = data.doc
-      renderDoc()
+      updateDocView()
       if (!['pending', 'running'].includes(state.doc.status)) {
         clearInterval(state.poll)
         state.poll = null
@@ -169,11 +186,12 @@ function blockPlaceholder(block) {
 }
 
 function renderBlock(block) {
+  const id = ` data-block-id="${escapeAttr(block.id)}"`
   if (block.type === 'code' || block.type === 'hr') {
-    return `<section class="block block-code">${block.originalHtml}</section>`
+    return `<section class="block block-code"${id}>${block.originalHtml}</section>`
   }
   if (block.translatable !== true) {
-    return `<section class="block block-plain">${block.originalHtml}</section>`
+    return `<section class="block block-plain"${id}>${block.originalHtml}</section>`
   }
   const warning = block.warning
     ? `<span class="badge warn" title="${escapeAttr(block.warning)}">保护片段丢失</span>`
@@ -182,19 +200,58 @@ function renderBlock(block) {
     ? block.translationHtml
     : blockPlaceholder(block)
   return `
-    <section class="block">
+    <section class="block"${id}>
       <div class="orig">${block.originalHtml}</div>
       <div class="trans">${warning}${translation}</div>
     </section>
   `
 }
 
-function renderDoc() {
+function blockSignature(block) {
+  return [block.status, block.translation ?? '', block.warning ?? '', block.error ?? ''].join('\u0000')
+}
+
+function renderBlocksFull(doc) {
+  els.blocks.innerHTML = doc.blocks.map(renderBlock).join('')
+  rendered.docId = doc.id
+  rendered.signatures = doc.blocks.map(blockSignature)
+}
+
+/**
+ * Polling returns the whole document, but only a few blocks change per tick.
+ * Replacing just those sections avoids resetting scroll and text selection.
+ */
+function updateBlocks(doc) {
+  if (rendered.docId !== doc.id || rendered.signatures.length !== doc.blocks.length) {
+    renderBlocksFull(doc)
+    return
+  }
+  const nodes = [...els.blocks.children]
+  doc.blocks.forEach((block, index) => {
+    const signature = blockSignature(block)
+    if (signature === rendered.signatures[index]) return
+    const node = nodes[index]
+    if (node === undefined) return
+    node.outerHTML = renderBlock(block)
+    rendered.signatures[index] = signature
+  })
+}
+
+function updateActiveDocItem(doc) {
+  const button = els.docs.querySelector(`[data-doc-id="${CSS.escape(doc.id)}"]`)
+  if (button === null) return
+  const sub = button.querySelector('.doc-item-sub')
+  if (sub === null) return
+  const percent = Math.round((doc.progress ?? 0) * 100)
+  sub.textContent = `${statusLabel(doc.status)} · ${percent}% · ${formatDate(doc.createdAt)}`
+}
+
+function renderDocChrome() {
   const doc = state.doc
   if (doc === null) {
     els.empty.hidden = false
     els.docView.hidden = true
-    return
+    return false
   }
   els.empty.hidden = true
   els.docView.hidden = false
@@ -218,15 +275,34 @@ function renderDoc() {
   els.exportLink.href = `${API}/docs/${encodeURIComponent(doc.id)}/export`
   els.exportLink.setAttribute('download', `${doc.id}.bilingual.md`)
   els.blocks.className = `blocks view-${state.view}`
-  els.blocks.innerHTML = doc.blocks.map(renderBlock).join('')
+  updateActiveDocItem(doc)
+  return true
+}
+
+function renderDoc() {
+  if (!renderDocChrome()) return
+  renderBlocksFull(state.doc)
+}
+
+function updateDocView() {
+  if (!renderDocChrome()) return
+  updateBlocks(state.doc)
 }
 
 function setView(view) {
+  if (!VIEWS.has(view)) return
   state.view = view
   for (const button of $$('.view-switch button')) {
-    button.classList.toggle('active', button.dataset.view === view)
+    const active = button.dataset.view === view
+    button.classList.toggle('active', active)
+    button.setAttribute('aria-pressed', String(active))
   }
   els.blocks.className = `blocks view-${view}`
+  try {
+    localStorage.setItem(VIEW_KEY, view)
+  } catch {
+    // Preference persistence is optional.
+  }
 }
 
 async function startRead(url) {
@@ -397,4 +473,5 @@ window.addEventListener('beforeunload', () => {
   if (state.poll !== null) clearInterval(state.poll)
 })
 
+setView(state.view)
 void init()

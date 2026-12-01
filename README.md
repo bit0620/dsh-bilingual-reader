@@ -8,7 +8,7 @@
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D22.12-2f6f4f)](package.json)
 
-![双语阅读界面：左原文、右译文，代码块保持原样，术语表与缓存](docs/demo.jpg)
+![双语阅读界面：上下对照，译文在每段原文下方，代码块保持原样，术语表与缓存](docs/demo.jpg)
 
 ## 为什么做这个
 
@@ -17,6 +17,7 @@ DSH 里已经有 297 个和翻译相关的插件，但大多只覆盖一个入�
 这个插件复刻的是 Immersive Translate / 陪读蛙最核心的体验，但按 DSH 的方式做：
 
 - **双语贴着原文**：每段原文下方就是译文，不跳转到另一个翻译窗口。
+- **边译边读**：完成的段落立即出现，进度更新只替换变化的段落，不会重置滚动位置。
 - **保结构**：代码块、行内代码、公式、链接 URL、表格、标题层级不翻译；模型丢失保护片段会被检测并重试。
 - **省 token**：多段合并成一次请求；按“原文 + 目标语言 + 术语表哈希”缓存，重复段落不再调用模型。
 - **可沉淀**：术语表强制统一译法；双语 Markdown 可导出；Agent 可以读写同一份数据。
@@ -52,8 +53,9 @@ dsh plugin --profile web add file:C:/path/to/dsh-bilingual-reader
 
 粘贴公开网页链接，选择目标语言（简体中文 / 繁體中文 / English / 日本語 / 한국어），点击“读取并翻译”。
 
+- **上下**（默认）：原文在上，译文紧随其下，适合窄窗口和沉浸阅读。
 - **对照**：左原文、右译文。
-- **原文** / **译文**：单栏阅读。
+- **原文** / **译文**：单栏阅读；视图选择会记住。
 - **术语表**：添加 `token → 令牌` 这类术语，翻译时强制使用。
 - **导出双语 Markdown**：保留标题、列表、表格和代码块。
 - 失败的段落可以“重试失败段”，不会重跑已完成的段落。
@@ -82,9 +84,9 @@ dsh plugin --profile web add file:C:/path/to/dsh-bilingual-reader
 2. Readability 抽取正文，Turndown 转成 Markdown。
 3. `segmentMarkdown` 按块切分：标题、段落、列表、表格、引用可翻译；代码块、分隔线、纯图片跳过。
 4. `protectInline` 把行内代码、LaTeX、链接 URL、裸 URL、HTML 标签替换成 `⟦n⟧` 占位符。
-5. 默认每 6 段 / 3500 字符合并成一次模型请求，要求返回同序 JSON 数组；失败拆成单段重试。
+5. 默认每 6 段 / 3500 字符合并成一次模型请求，要求返回同序 JSON 数组；失败拆成单段重试。默认同时跑 2 个批次。
 6. 译文恢复占位符；标题补回 `#` 前缀；按内容哈希写入缓存。
-7. 文档写入 `~/.dsh-bilingual-reader/docs/<id>/`，前端渲染对照视图，导出时生成双语 Markdown。
+7. 文档写入 `~/.dsh-bilingual-reader/docs/<id>/`，前端默认以“上下对照”逐段呈现，导出时生成双语 Markdown。
 
 ## 配置
 
@@ -94,6 +96,7 @@ dsh plugin --profile web add file:C:/path/to/dsh-bilingual-reader
 | `DSH_BILINGUAL_TARGET_LANG` | `zh-CN` | 默认目标语言 |
 | `DSH_BILINGUAL_BATCH_BLOCKS` | `6` | 每次请求最多段落数 |
 | `DSH_BILINGUAL_BATCH_CHARS` | `3500` | 每次请求最多字符数 |
+| `DSH_BILINGUAL_CONCURRENCY` | `2` | 同时翻译的批次数（1–4） |
 | `DSH_BILINGUAL_MAX_BLOCKS` | `400` | 单篇最多段落数 |
 | `DSH_BILINGUAL_MAX_BYTES` | `5242880` | 页面大小上限 |
 | `DSH_BILINGUAL_TIMEOUT_MS` | `20000` | 抓取超时 |
@@ -120,7 +123,7 @@ dsh plugin --profile web add file:C:/path/to/dsh-bilingual-reader
 
 ```sh
 npm install
-npm test          # 34 项单测：切分、保护、提示词、缓存、术语表、安全、store/translator
+npm test          # 36 项单测：切分、保护、提示词、缓存、术语表、安全、store/translator
 npm run verify    # 本地 HTTP fixture → 抓取 → 翻译 → 导出 → 缓存
 npm run dev       # 带示范模型的本地 UI：http://127.0.0.1:4183/dsh-bilingual-reader/
 ```
@@ -135,6 +138,7 @@ npm run dev       # 带示范模型的本地 UI：http://127.0.0.1:4183/dsh-bili
 
 ## 版本说明
 
+- [v0.1.1](docs/release-v0.1.1.md)：默认“上下对照”视图，逐段渐进更新，批量并行翻译，缓存与并发写入修正。
 - [v0.1.0](docs/release-v0.1.0.md)：首个版本，网页/文档双语阅读、术语表、缓存、导出与 Agent 工具。
 
 ## License

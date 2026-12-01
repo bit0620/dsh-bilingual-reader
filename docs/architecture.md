@@ -11,11 +11,11 @@ URL ──fetchHtml──> HTML ──Readability + Turndown──> Markdown
                                                      │
                        ┌───────────────┬─────────────┴─────────────┐
                        │               │                           │
-                   cache 命中      批量翻译（默认 6 段 / 3500 字符）   单段重试
+                   cache 命中    批量翻译（默认 6 段 / 3500 字符，2 批并行） 单段重试
                        │               │                           │
                        └───────────────┴─────────────┬─────────────┘
                                                      │
-                                              doc.json + bilingual.md
+                                        doc.json（导出时生成 bilingual.md）
 ```
 
 ## 模块
@@ -29,7 +29,7 @@ URL ──fetchHtml──> HTML ──Readability + Turndown──> Markdown
 | `src/segment.js` | Markdown 块切分；代码块 / 分隔线 / 纯图片不翻译 |
 | `src/protect.js` | 行内代码、LaTeX、链接 URL、裸 URL、HTML 标签的占位保护与恢复 |
 | `src/prompt.js` | 批次切分、术语筛选、提示词、容错 JSON 解析 |
-| `src/translator.js` | 缓存优先、批量请求、单段回退、标题前缀修复、进度统计 |
+| `src/translator.js` | 缓存优先、批量请求（默认 2 批并行）、单段回退、标题前缀修复、进度统计 |
 | `src/store.js` | 文档目录、任务状态、恢复中断、导出、术语表与缓存实例 |
 | `src/routes.js` | 回环限定的 HTTP API 与静态页面 |
 | `src/client.js` | DSH 侧栏入口 + iframe 主面板 |
@@ -50,7 +50,7 @@ URL ──fetchHtml──> HTML ──Readability + Turndown──> Markdown
 - 翻译任务在内存中运行；进程重启后 `recover()` 把 `running` 标记为 `interrupted`，用户可以重试。
 - 一个批次失败会拆成单段重试；单段仍失败只标记该段，不影响其他段落。
 - 模型丢失保护 token 时先重试单段；仍丢失则保留译文并给该段加 `warning`，不会静默删掉链接或代码。
-- 所有写文件使用临时文件 + rename，避免半截 JSON。
+- 所有写文件使用唯一临时文件 + rename，避免半截 JSON；同一 store 的文档写入串行化，并行批次不会用旧快照覆盖新快照。
 
 ## 安全边界
 

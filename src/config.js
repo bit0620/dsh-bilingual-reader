@@ -54,6 +54,7 @@ export function loadConfig(env = process.env) {
     maxBlocks: positiveInt(env.DSH_BILINGUAL_MAX_BLOCKS, 400),
     batchBlocks: positiveInt(env.DSH_BILINGUAL_BATCH_BLOCKS, 6),
     batchChars: positiveInt(env.DSH_BILINGUAL_BATCH_CHARS, 3_500),
+    concurrency: positiveInt(env.DSH_BILINGUAL_CONCURRENCY, 2),
     maxTranslateChars: positiveInt(env.DSH_BILINGUAL_MAX_TRANSLATE_CHARS, 20_000),
     cacheLimit: positiveInt(env.DSH_BILINGUAL_CACHE_LIMIT, 20_000),
     glossaryLimit: positiveInt(env.DSH_BILINGUAL_GLOSSARY_LIMIT, 500),

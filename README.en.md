@@ -8,7 +8,7 @@
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D22.12-2f6f4f)](package.json)
 
-![Bilingual reader: original on the left, translation on the right, code blocks intact, glossary and cache](docs/demo.jpg)
+![Bilingual reader: translation directly under each paragraph, code blocks intact, glossary and cache](docs/demo.jpg)
 
 ## Why
 
@@ -17,6 +17,7 @@ DSH already has 297 translation-related plugins, but most cover a single entry p
 This plugin replicates the core experience of Immersive Translate and Read Frog, but in a DSH-native way:
 
 - **Bilingual next to the original** — every paragraph keeps its translation underneath; no separate translation window.
+- **Read while it translates** — finished paragraphs appear in place, and progress updates replace only the blocks that changed, so your scroll position stays put.
 - **Structure preserved** — code blocks, inline code, LaTeX, link URLs, tables and heading levels are protected; dropped tokens are detected and retried.
 - **Token-efficient** — blocks are batched into one request; translations are cached by `original + target language + glossary hash`.
 - **Reusable** — a glossary enforces consistent terms; bilingual Markdown exports; agents read and write the same data.
@@ -52,8 +53,9 @@ Restart DSH and open **Bilingual Reader** in the sidebar. The plugin uses the **
 
 Paste a public article URL, choose the target language (Simplified Chinese, Traditional Chinese, English, Japanese, Korean) and click **Read and translate**.
 
+- **Inline** (default) — the translation sits directly under each paragraph, best for narrow windows and immersive reading.
 - **Bilingual** — original on the left, translation on the right.
-- **Original** / **Translation** — single-column reading.
+- **Original** / **Translation** — single-column reading; the view choice is remembered.
 - **Glossary** — add terms such as `token → 令牌`; translations must use them.
 - **Export bilingual Markdown** — headings, lists, tables and code blocks are kept.
 - **Retry failed blocks** — completed blocks are not translated again.
@@ -82,9 +84,9 @@ The command returns a document id immediately; translation continues in the back
 2. Readability extracts the article; Turndown converts it to Markdown.
 3. `segmentMarkdown` splits it into blocks: headings, paragraphs, lists, tables and quotes are translatable; code fences, rules and image-only blocks are skipped.
 4. `protectInline` replaces inline code, LaTeX, link URLs, bare URLs and HTML tags with `⟦n⟧` tokens.
-5. Up to 6 blocks / 3500 characters are sent per request; the model must return an ordered JSON array. A failed batch falls back to single-block requests.
+5. Up to 6 blocks / 3500 characters are sent per request; the model must return an ordered JSON array. A failed batch falls back to single-block requests, and 2 batches run at a time by default.
 6. Tokens are restored, heading prefixes are repaired, and translations are written to the cache by content hash.
-7. Documents live under `~/.dsh-bilingual-reader/docs/<id>/`; the UI renders the bilingual view and exports bilingual Markdown.
+7. Documents live under `~/.dsh-bilingual-reader/docs/<id>/`; the UI defaults to inline bilingual view and exports bilingual Markdown.
 
 ## Configuration
 
@@ -94,6 +96,7 @@ The command returns a document id immediately; translation continues in the back
 | `DSH_BILINGUAL_TARGET_LANG` | `zh-CN` | Default target language |
 | `DSH_BILINGUAL_BATCH_BLOCKS` | `6` | Max blocks per request |
 | `DSH_BILINGUAL_BATCH_CHARS` | `3500` | Max characters per request |
+| `DSH_BILINGUAL_CONCURRENCY` | `2` | Concurrent translation batches (1–4) |
 | `DSH_BILINGUAL_MAX_BLOCKS` | `400` | Max blocks per document |
 | `DSH_BILINGUAL_MAX_BYTES` | `5242880` | Page size cap |
 | `DSH_BILINGUAL_TIMEOUT_MS` | `20000` | Fetch timeout |
@@ -120,7 +123,7 @@ The command returns a document id immediately; translation continues in the back
 
 ```sh
 npm install
-npm test          # 34 tests: segmentation, protection, prompts, cache, glossary, security, store/translator
+npm test          # 36 tests: segmentation, protection, prompts, cache, glossary, security, store/translator
 npm run verify    # local HTTP fixture → fetch → translate → export → cache
 npm run dev       # local UI with a demo model: http://127.0.0.1:4183/dsh-bilingual-reader/
 ```
@@ -135,6 +138,7 @@ Product shape inspired by [Immersive Translate](https://github.com/immersive-tra
 
 ## Release notes
 
+- [v0.1.1](docs/release-v0.1.1.md): inline bilingual view by default, incremental progress rendering, parallel batches, cache and write consistency fixes.
 - [v0.1.0](docs/release-v0.1.0.md): first release — web/document bilingual reading, glossary, cache, export and agent tools.
 
 ## License

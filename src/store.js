@@ -30,6 +30,7 @@ export class BilingualStore {
       complete,
     })
     this.jobs = new Map()
+    this.saveQueue = Promise.resolve()
     this.loaded = false
     this.readyPromise = null
   }
@@ -161,9 +162,17 @@ export class BilingualStore {
     return doc
   }
 
-  async saveDoc(doc) {
+  /**
+   * Serialize writes for the same store. Parallel translation batches finish at
+   * different times; without a queue an older snapshot could rename over a
+   * newer one and briefly hide finished blocks from the UI.
+   */
+  saveDoc(doc) {
     doc.updatedAt = nowIso()
-    await writeJsonAtomic(this.docFile(doc.id), doc)
+    const file = this.docFile(doc.id)
+    const write = this.saveQueue.then(() => writeJsonAtomic(file, doc))
+    this.saveQueue = write.catch(() => {})
+    return write
   }
 
   async getDoc(id) {
