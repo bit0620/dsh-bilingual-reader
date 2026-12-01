@@ -26,7 +26,7 @@ DSH 里已经有 297 个和翻译相关的插件，但大多只覆盖一个入�
 
 要求 **DSH >= 0.2.0 < 0.3.0**、**Node.js >= 22.12**。
 
-从 npm 安装（发布后）：
+从 npm 安装：
 
 ```sh
 dsh plugin --profile web add dsh-bilingual-reader

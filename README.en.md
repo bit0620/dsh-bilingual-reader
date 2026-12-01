@@ -26,7 +26,7 @@ This plugin replicates the core experience of Immersive Translate and Read Frog,
 
 Requires **DSH >= 0.2.0 < 0.3.0** and **Node.js >= 22.12**.
 
-From npm (after publishing):
+From npm:
 
 ```sh
 dsh plugin --profile web add dsh-bilingual-reader
