@@ -41,7 +41,7 @@
     "verify": "node scripts/verify.mjs",
     "dev": "node scripts/dev-server.mjs",
     "build:client": "node scripts/build-client.mjs",
-    "prepare": "node scripts/build-client.mjs"
+    "prepack": "node scripts/build-client.mjs"
   },
   "dependencies": {
     "@mozilla/readability": "^0.6.0",
