@@ -52,6 +52,39 @@ export class Glossary {
     return this.list()
   }
 
+  importTerms(terms) {
+    const incoming = Array.isArray(terms) ? terms : []
+    let added = 0
+    let updated = 0
+    let skipped = 0
+    for (const term of incoming) {
+      if (term === null || typeof term !== 'object') {
+        skipped += 1
+        continue
+      }
+      const source = cleanTerm(term.source)
+      const target = cleanTerm(term.target)
+      if (source === '' || target === '') {
+        skipped += 1
+        continue
+      }
+      const note = cleanTerm(term.note, 160)
+      const existing = this.terms.find(item => item.source.toLowerCase() === source.toLowerCase())
+      if (existing !== undefined) {
+        existing.target = target
+        existing.note = note
+        updated += 1
+      } else if (this.terms.length < this.limit) {
+        this.terms.push({ source, target, note })
+        added += 1
+      } else {
+        skipped += 1
+      }
+    }
+    this.terms.sort((a, b) => a.source.localeCompare(b.source))
+    return { terms: this.list(), added, updated, skipped }
+  }
+
   remove(source) {
     const cleanSource = cleanTerm(source)
     if (cleanSource === '') throw new Error('术语 source 不能为空')

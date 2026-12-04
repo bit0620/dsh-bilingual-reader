@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { TARGET_LANGUAGES } from './config.js'
 import { renderMarkdown } from './extract.js'
+import { sha256 } from './util.js'
 
 export const PREFIX = '/dsh-bilingual-reader'
 const API_PREFIX = `${PREFIX}/api`
@@ -108,11 +109,30 @@ function summarizeDoc(doc) {
   }
 }
 
+const HTML_CACHE_LIMIT = 2000
+const htmlCache = new Map()
+
+/**
+ * Polling asks for the whole document every tick while translation runs. The
+ * same source and translation blocks are rendered again and again; cache the
+ * sanitized HTML by content hash so only changed blocks pay for marked +
+ * sanitize-html.
+ */
+function renderCached(markdown, kind) {
+  const key = `${kind}:${sha256(markdown)}`
+  const cached = htmlCache.get(key)
+  if (cached !== undefined) return cached
+  const html = renderMarkdown(markdown)
+  if (htmlCache.size >= HTML_CACHE_LIMIT) htmlCache.clear()
+  htmlCache.set(key, html)
+  return html
+}
+
 function decorateBlocks(blocks) {
   return blocks.map(block => ({
     ...block,
-    originalHtml: renderMarkdown(block.original),
-    translationHtml: block.translation ? renderMarkdown(block.translation) : '',
+    originalHtml: renderCached(block.original, 'original'),
+    translationHtml: block.translation ? renderCached(block.translation, 'translation') : '',
   }))
 }
 
@@ -182,6 +202,31 @@ async function handleApi(req, res, url, store) {
     }
   }
 
+  if (segments[0] === 'read-text' && segments.length === 1) {
+    if (method !== 'POST') return writeError(res, 405, 'method not allowed')
+    const body = await readJsonBody(req)
+    if (typeof body.text !== 'string' || body.text.trim() === '') {
+      return writeError(res, 400, '缺少 text')
+    }
+    const text = body.text.trim()
+    if (text.length > store.config.maxTranslateChars) {
+      return writeError(res, 400, `文本超过 ${store.config.maxTranslateChars} 字符上限`)
+    }
+    const firstLine = text.split(/\r?\n/).map(line => line.replace(/^#{1,6}\s+/, '').trim()).find(Boolean) ?? ''
+    try {
+      const doc = await store.createDoc({
+        markdown: text,
+        title: firstLine.slice(0, 120) || '粘贴的文本',
+        url: '',
+        meta: { siteName: '粘贴文本', charCount: text.length, source: 'paste' },
+      }, { targetLang: body.targetLang })
+      await store.startJob(doc)
+      return writeJson(res, 200, { ok: true, doc: summarizeDoc(doc) })
+    } catch (error) {
+      return writeError(res, 400, error instanceof Error ? error.message : String(error))
+    }
+  }
+
   if (segments[0] === 'translate' && segments.length === 1) {
     if (method !== 'POST') return writeError(res, 405, 'method not allowed')
     const body = await readJsonBody(req)
@@ -241,6 +286,16 @@ async function handleApi(req, res, url, store) {
         return writeError(res, 400, error instanceof Error ? error.message : String(error))
       }
     }
+    if (segments.length === 5 && method === 'POST' && segments[2] === 'blocks' && segments[4] === 'retry') {
+      const id = decodeSegment(segments[1])
+      const blockId = decodeSegment(segments[3])
+      try {
+        const doc = await store.retryBlock(id, blockId)
+        return writeJson(res, 200, { ok: true, doc: summarizeDoc(doc) })
+      } catch (error) {
+        return writeError(res, 400, error instanceof Error ? error.message : String(error))
+      }
+    }
     if (segments.length === 3 && method === 'GET' && segments[2] === 'export') {
       const id = decodeSegment(segments[1])
       try {
@@ -257,22 +312,49 @@ async function handleApi(req, res, url, store) {
     }
   }
 
-  if (segments[0] === 'glossary' && segments.length === 1) {
-    if (method === 'GET') {
-      return writeJson(res, 200, { ok: true, terms: store.glossary.list() })
-    }
-    if (method === 'POST') {
-      const body = await readJsonBody(req)
-      try {
-        if (body.action === 'add') {
-          store.glossary.add(body.source, body.target, body.note)
-        } else if (body.action === 'remove') {
-          store.glossary.remove(body.source)
-        } else {
-          return writeError(res, 400, 'action 只支持 add / remove')
-        }
-        await store.glossary.flush()
+  if (segments[0] === 'glossary') {
+    if (segments.length === 1) {
+      if (method === 'GET') {
         return writeJson(res, 200, { ok: true, terms: store.glossary.list() })
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req)
+        try {
+          if (body.action === 'add') {
+            store.glossary.add(body.source, body.target, body.note)
+          } else if (body.action === 'remove') {
+            store.glossary.remove(body.source)
+          } else {
+            return writeError(res, 400, 'action 只支持 add / remove')
+          }
+          await store.glossary.flush()
+          return writeJson(res, 200, { ok: true, terms: store.glossary.list() })
+        } catch (error) {
+          return writeError(res, 400, error instanceof Error ? error.message : String(error))
+        }
+      }
+      return writeError(res, 405, 'method not allowed')
+    }
+    if (segments.length === 2 && segments[1] === 'export' && method === 'GET') {
+      res.writeHead(200, {
+        ...commonHeaders('application/json; charset=utf-8'),
+        'content-disposition': 'attachment; filename="dsh-bilingual-glossary.json"',
+      })
+      res.end(`${JSON.stringify({
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        terms: store.glossary.list(),
+      }, null, 2)}\n`)
+      return
+    }
+    if (segments.length === 2 && segments[1] === 'import' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const terms = Array.isArray(body) ? body : body.terms
+      if (!Array.isArray(terms)) return writeError(res, 400, '缺少 terms 数组')
+      try {
+        const result = store.glossary.importTerms(terms)
+        await store.glossary.flush()
+        return writeJson(res, 200, { ok: true, ...result })
       } catch (error) {
         return writeError(res, 400, error instanceof Error ? error.message : String(error))
       }

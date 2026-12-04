@@ -1,5 +1,6 @@
 import { buildBatchPrompt, chunkBlocks, parseBatchResponse, selectGlossary } from './prompt.js'
 import { protectInline } from './protect.js'
+import { translationWarnings } from './quality.js'
 import { segmentMarkdown } from './segment.js'
 
 function failureText(failure) {
@@ -172,14 +173,22 @@ export class Translator {
     for (const block of translatable) {
       if (block.status === 'done' || block.status === 'cached') continue
       const key = this.cache.key(block.original, doc.targetLang, glossaryHash)
-      const hit = this.cache.get(key)
-      if (hit !== null) {
-        block.translation = hit
-        block.status = 'cached'
-        block.error = ''
-        doc.stats.cacheHits += 1
-        continue
+      if (block.force !== true) {
+        const hit = this.cache.get(key)
+        if (hit !== null) {
+          block.translation = hit
+          block.status = 'cached'
+          block.error = ''
+          block.warning = translationWarnings({
+            original: block.original,
+            translation: hit,
+            glossary: selectGlossary(glossaryTerms, block.original),
+          }).join('；')
+          doc.stats.cacheHits += 1
+          continue
+        }
       }
+      block.force = false
       block.status = 'pending'
       block.error = ''
       misses.push(block)
@@ -272,18 +281,20 @@ export class Translator {
           restored.text,
           context.glossaryHash,
           `模型丢失了保护片段：${restored.missing.length}`,
+          terms,
         )
         continue
       }
-      this.finishBlock(doc, item.block, restored.text, context.glossaryHash)
+      this.finishBlock(doc, item.block, restored.text, context.glossaryHash, '', terms)
     }
   }
 
   async translateSingle(doc, item, context = {}, options = {}) {
+    const terms = selectGlossary(context.glossaryTerms ?? [], item.protection.text)
     const prompt = buildBatchPrompt({
       blocks: [{ text: item.protection.text }],
       targetLang: doc.targetLang,
-      glossary: selectGlossary(context.glossaryTerms ?? [], item.protection.text),
+      glossary: terms,
       context: this.contextFor(doc, [item.block]),
     })
     try {
@@ -302,6 +313,7 @@ export class Translator {
         restored.text,
         context.glossaryHash,
         restored.missing.length > 0 ? `模型丢失了保护片段：${restored.missing.length}` : '',
+        terms,
       )
       return true
     } catch (error) {
@@ -312,7 +324,7 @@ export class Translator {
     }
   }
 
-  finishBlock(doc, block, translation, glossaryHash = this.glossary.hash(), warning = '') {
+  finishBlock(doc, block, translation, glossaryHash = this.glossary.hash(), warning = '', glossary = []) {
     const text = ensureHeadingPrefix(block.original, translation).trim()
     if (text === '') {
       block.status = 'failed'
@@ -322,7 +334,8 @@ export class Translator {
     block.translation = text
     block.status = 'done'
     block.error = ''
-    block.warning = warning
+    const quality = translationWarnings({ original: block.original, translation: text, glossary })
+    block.warning = [...new Set([warning, ...quality].filter(Boolean))].join('；')
     const key = this.cache.key(block.original, doc.targetLang, glossaryHash)
     this.cache.set(key, text)
   }

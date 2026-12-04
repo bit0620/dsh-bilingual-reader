@@ -284,6 +284,25 @@ export class BilingualStore {
     return doc
   }
 
+  async retryBlock(id, blockId) {
+    const doc = await this.getDoc(id)
+    if (doc === null) throw new Error('找不到文档')
+    const block = doc.blocks.find(item => String(item.id) === String(blockId))
+    if (block === undefined) throw new Error('找不到段落')
+    if (!block.translatable) throw new Error('该段落不需要翻译')
+    block.status = 'pending'
+    block.translation = ''
+    block.error = ''
+    block.warning = ''
+    block.force = true
+    doc.status = 'pending'
+    doc.error = ''
+    this.translator.refreshStats(doc)
+    await this.saveDoc(doc)
+    await this.startJob(doc)
+    return doc
+  }
+
   async exportMarkdown(id) {
     const doc = await this.getDoc(id)
     if (doc === null) throw new Error('找不到文档')

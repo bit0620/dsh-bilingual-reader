@@ -1,9 +1,23 @@
 const API = '/dsh-bilingual-reader/api'
 const VIEW_KEY = 'dsh-bilingual-reader:view'
+const FONT_KEY = 'dsh-bilingual-reader:font'
+const POSITION_PREFIX = 'dsh-bilingual-reader:pos:'
+const LAST_DOC_KEY = 'dsh-bilingual-reader:last-doc'
 const VIEWS = new Set(['inline', 'bilingual', 'original', 'translation'])
+const FONT_SCALES = [90, 100, 110, 120, 130]
 
 const $ = (selector, root = document) => root.querySelector(selector)
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)]
+
+function storedFontScale() {
+  try {
+    const value = Number(localStorage.getItem(FONT_KEY))
+    if (FONT_SCALES.includes(value)) return value
+  } catch {
+    // localStorage can be unavailable in hardened webviews; default is fine.
+  }
+  return 100
+}
 
 function storedView() {
   try {
@@ -20,9 +34,35 @@ const state = {
   docs: [],
   doc: null,
   view: storedView(),
+  fontScale: storedFontScale(),
+  composerMode: 'url',
   poll: null,
   busy: false,
   glossary: [],
+  inboxAvailable: false,
+  restoreUntil: 0,
+}
+
+function applyFontScale(scale, persist = true) {
+  const index = FONT_SCALES.indexOf(Number(scale))
+  const safe = index === -1 ? FONT_SCALES.indexOf(100) : index
+  state.fontScale = FONT_SCALES[safe]
+  els.blocks.style.fontSize = `${state.fontScale}%`
+  els.fontSmaller.disabled = safe === 0
+  els.fontLarger.disabled = safe === FONT_SCALES.length - 1
+  if (persist) {
+    try {
+      localStorage.setItem(FONT_KEY, String(state.fontScale))
+    } catch {
+      // Preference persistence is optional.
+    }
+  }
+}
+
+function stepFont(delta) {
+  const index = FONT_SCALES.indexOf(state.fontScale)
+  const next = Math.min(FONT_SCALES.length - 1, Math.max(0, index + delta))
+  applyFontScale(FONT_SCALES[next])
 }
 
 const rendered = {
@@ -33,20 +73,30 @@ const rendered = {
 const els = {
   form: $('#read-form'),
   url: $('#url-input'),
+  text: $('#text-input'),
+  composerModes: $$('.composer-modes button'),
   lang: $('#lang-select'),
   readBtn: $('#read-btn'),
   aiHint: $('#ai-hint'),
   notice: $('#notice'),
   docs: $('#docs'),
   refreshDocs: $('#refresh-docs'),
+  reader: $('.reader'),
   empty: $('#empty'),
   docView: $('#doc-view'),
   title: $('#doc-title'),
   meta: $('#doc-meta'),
   status: $('#doc-status'),
   progress: $('#progress-bar'),
+  progressWrap: $('#progress-wrap'),
   blocks: $('#blocks'),
+  fontSmaller: $('#font-smaller'),
+  fontReset: $('#font-reset'),
+  fontLarger: $('#font-larger'),
   exportLink: $('#export-link'),
+  inboxLink: $('#inbox-link'),
+  printBtn: $('#print-btn'),
+  copyBtn: $('#copy-btn'),
   retry: $('#retry-btn'),
   delete: $('#delete-btn'),
   glossaryBtn: $('#glossary-btn'),
@@ -54,6 +104,9 @@ const els = {
   glossaryDialog: $('#glossary-dialog'),
   glossaryClose: $('#glossary-close'),
   glossaryList: $('#glossary-list'),
+  glossaryExport: $('#glossary-export'),
+  glossaryImport: $('#glossary-import'),
+  glossaryFile: $('#glossary-file'),
   glossaryForm: $('#glossary-form'),
   termSource: $('#term-source'),
   termTarget: $('#term-target'),
@@ -121,7 +174,28 @@ function showGlossaryNotice(message, isError = false) {
 function setBusy(busy) {
   state.busy = busy
   els.readBtn.disabled = busy
-  els.readBtn.textContent = busy ? '读取中…' : '读取并翻译'
+  els.readBtn.textContent = busy
+    ? '处理中…'
+    : state.composerMode === 'text' ? '翻译文本' : '读取并翻译'
+}
+
+function setComposerMode(mode) {
+  if (mode !== 'url' && mode !== 'text') return
+  state.composerMode = mode
+  const isUrl = mode === 'url'
+  els.url.hidden = !isUrl
+  els.url.required = isUrl
+  els.text.hidden = isUrl
+  els.text.required = !isUrl
+  for (const button of els.composerModes) {
+    const active = button.dataset.composeMode === mode
+    button.classList.toggle('active', active)
+    button.setAttribute('aria-pressed', String(active))
+  }
+  els.readBtn.textContent = isUrl ? '读取并翻译' : '翻译文本'
+  showNotice('')
+  const field = isUrl ? els.url : els.text
+  field.focus()
 }
 
 function renderDocs() {
@@ -145,6 +219,9 @@ async function loadDocs() {
   const data = await api('/docs?limit=30')
   state.docs = data.docs
   renderDocs()
+  // The list is a file snapshot; the open document is the source of truth for
+  // its own status, which avoids a stale "翻译中" after the final poll.
+  if (state.doc !== null) updateActiveDocItem(state.doc)
 }
 
 function startPolling() {
@@ -170,19 +247,112 @@ function startPolling() {
   }, 900)
 }
 
+function positionKey(id) {
+  return `${POSITION_PREFIX}${id}`
+}
+
+function storedLastDoc() {
+  try {
+    return localStorage.getItem(LAST_DOC_KEY)
+  } catch {
+    return null
+  }
+}
+
+function rememberDoc(id) {
+  try {
+    localStorage.setItem(LAST_DOC_KEY, id)
+  } catch {
+    // Resume is optional.
+  }
+}
+
+function forgetDoc(id) {
+  try {
+    if (localStorage.getItem(LAST_DOC_KEY) === id) localStorage.removeItem(LAST_DOC_KEY)
+  } catch {
+    // Resume is optional.
+  }
+}
+
+function readerScrolls() {
+  return els.reader.scrollHeight > els.reader.clientHeight + 1
+}
+
+function currentScrollTop() {
+  if (readerScrolls()) return els.reader.scrollTop
+  return window.scrollY || document.documentElement.scrollTop || 0
+}
+
+function setScrollTop(value) {
+  // Set both: the page scrolls inside DSH's iframe, while the reader container
+  // becomes the scroller in some embeddings. The inactive one ignores the value.
+  els.reader.scrollTop = value
+  window.scrollTo(0, value)
+}
+
+function saveScroll() {
+  if (state.doc === null || Date.now() < state.restoreUntil) return
+  try {
+    localStorage.setItem(positionKey(state.doc.id), String(currentScrollTop()))
+  } catch {
+    // Position memory is optional.
+  }
+}
+
+let restoreToken = 0
+
+function restoreScroll(id) {
+  let value = 0
+  try {
+    value = Number(localStorage.getItem(positionKey(id)))
+  } catch {
+    return
+  }
+  if (!Number.isFinite(value) || value <= 0) return
+  const token = ++restoreToken
+  state.restoreUntil = Date.now() + 500
+  const apply = () => {
+    if (token !== restoreToken || state.doc?.id !== id) return
+    setScrollTop(value)
+  }
+  // Layout is synchronous after innerHTML; timers also work in background
+  // webviews where requestAnimationFrame may be throttled.
+  setTimeout(apply, 0)
+  setTimeout(apply, 150)
+}
+
 async function openDoc(id) {
+  saveScroll()
+  // While the new document renders, the browser can emit a scroll event at 0.
+  // Hold position writes until the saved position has been restored.
+  state.restoreUntil = Date.now() + 1000
   const data = await api(`/docs/${encodeURIComponent(id)}`)
   state.doc = data.doc
-  renderDoc()
+  rememberDoc(id)
   renderDocs()
+  renderDoc()
+  restoreScroll(id)
   startPolling()
+}
+
+function retryButton(block) {
+  return `<button type="button" class="badge-action" data-retry-block="${escapeAttr(block.id)}">重试此段</button>`
 }
 
 function blockPlaceholder(block) {
   if (block.status === 'failed') {
-    return `<p class="placeholder error">翻译失败${block.error ? `：${escapeHtml(block.error)}` : ''}</p>`
+    return `<p class="placeholder error">翻译失败${block.error ? `：${escapeHtml(block.error)}` : ''} ${retryButton(block)}</p>`
   }
   return '<p class="placeholder">待翻译</p>'
+}
+
+function warningLabel(value) {
+  const text = String(value ?? '')
+  if (text.includes('保护片段')) return '保护片段丢失'
+  if (text.includes('术语未使用')) return '术语未命中'
+  if (text.includes('译文与原文')) return '可能未翻译'
+  return '需复核'
 }
 
 function renderBlock(block) {
@@ -194,7 +364,7 @@ function renderBlock(block) {
     return `<section class="block block-plain"${id}>${block.originalHtml}</section>`
   }
   const warning = block.warning
-    ? `<span class="badge warn" title="${escapeAttr(block.warning)}">保护片段丢失</span>`
+    ? `<span class="badge warn" title="${escapeAttr(block.warning)}">${escapeHtml(warningLabel(block.warning))}</span>${retryButton(block)}`
     : ''
   const translation = block.translationHtml
     ? block.translationHtml
@@ -251,6 +421,8 @@ function renderDocChrome() {
   if (doc === null) {
     els.empty.hidden = false
     els.docView.hidden = true
+    els.progressWrap.setAttribute('aria-valuenow', '0')
+    els.progressWrap.removeAttribute('aria-valuetext')
     return false
   }
   els.empty.hidden = true
@@ -265,7 +437,10 @@ function renderDocChrome() {
     `请求 ${stats.requests ?? 0}`,
   ].filter(Boolean)
   els.meta.textContent = meta.join(' · ')
-  els.progress.style.width = `${Math.round((doc.progress ?? 0) * 100)}%`
+  const percent = Math.round((doc.progress ?? 0) * 100)
+  els.progress.style.width = `${percent}%`
+  els.progressWrap.setAttribute('aria-valuenow', String(percent))
+  els.progressWrap.setAttribute('aria-valuetext', `${statusLabel(doc.status)} ${percent}%`)
   const failed = stats.failed ?? 0
   els.status.textContent = doc.error
     ? `${statusLabel(doc.status)} · ${doc.error}`
@@ -274,9 +449,25 @@ function renderDocChrome() {
   els.retry.hidden = !(failed > 0 || ['failed', 'partial', 'interrupted'].includes(doc.status))
   els.exportLink.href = `${API}/docs/${encodeURIComponent(doc.id)}/export`
   els.exportLink.setAttribute('download', `${doc.id}.bilingual.md`)
+  const canSaveToInbox = state.inboxAvailable && typeof doc.url === 'string' && doc.url.trim() !== ''
+  els.inboxLink.hidden = !canSaveToInbox
+  if (canSaveToInbox) {
+    els.inboxLink.href = `/dsh-reading-inbox/?clip=${encodeURIComponent(doc.url)}`
+    els.inboxLink.title = `在阅读箱中归档 ${doc.url}`
+  }
   els.blocks.className = `blocks view-${state.view}`
   updateActiveDocItem(doc)
   return true
+}
+
+async function detectReadingInbox() {
+  try {
+    const response = await fetch('/dsh-reading-inbox/api/health', { cache: 'no-store' })
+    state.inboxAvailable = response.ok
+  } catch {
+    state.inboxAvailable = false
+  }
+  if (state.doc !== null) renderDocChrome()
 }
 
 function renderDoc() {
@@ -305,22 +496,30 @@ function setView(view) {
   }
 }
 
-async function startRead(url) {
+async function startDoc(path, body, progressNotice) {
   setBusy(true)
-  showNotice('正在抓取正文…')
+  showNotice(progressNotice)
   try {
-    const data = await api('/read', {
-      method: 'POST',
-      body: { url, targetLang: els.lang.value },
-    })
+    const data = await api(path, { method: 'POST', body })
     showNotice('已开始翻译，完成后会自动刷新。')
     await loadDocs()
     await openDoc(data.doc.id)
+    return true
   } catch (error) {
     showNotice(error instanceof Error ? error.message : String(error), true)
+    return false
   } finally {
     setBusy(false)
   }
+}
+
+function startRead(url) {
+  return startDoc('/read', { url, targetLang: els.lang.value }, '正在抓取正文…')
+}
+
+async function startText(text) {
+  const started = await startDoc('/read-text', { text, targetLang: els.lang.value }, '正在准备文本…')
+  if (started) els.text.value = ''
 }
 
 async function retryDoc() {
@@ -334,11 +533,30 @@ async function retryDoc() {
   }
 }
 
+async function retryBlock(blockId) {
+  if (state.doc === null) return
+  const id = state.doc.id
+  try {
+    await api(`/docs/${encodeURIComponent(id)}/blocks/${encodeURIComponent(blockId)}/retry`, { method: 'POST' })
+    await openDoc(id)
+    showNotice('已重试该段。')
+  } catch (error) {
+    showNotice(error instanceof Error ? error.message : String(error), true)
+  }
+}
+
 async function deleteDoc() {
   if (state.doc === null) return
   if (!window.confirm(`删除《${state.doc.title}》？`)) return
   try {
-    await api(`/docs/${encodeURIComponent(state.doc.id)}`, { method: 'DELETE' })
+    const id = state.doc.id
+    await api(`/docs/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    try {
+      localStorage.removeItem(positionKey(id))
+    } catch {
+      // Position memory is optional.
+    }
+    forgetDoc(id)
     state.doc = null
     renderDoc()
     await loadDocs()
@@ -399,13 +617,59 @@ async function init() {
   } catch {
     els.docs.innerHTML = '<p class="sidebar-empty">读取最近文档失败。</p>'
   }
+  const params = new URLSearchParams(location.search)
+  const requestedDoc = params.get('doc')
+  if (requestedDoc !== null && requestedDoc.trim() !== '') {
+    try {
+      await openDoc(requestedDoc.trim())
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : String(error), true)
+    }
+  } else {
+    const lastDoc = storedLastDoc()
+    if (lastDoc !== null && state.docs.some(doc => doc.id === lastDoc)) {
+      await openDoc(lastDoc).catch(() => forgetDoc(lastDoc))
+    } else if (lastDoc !== null) {
+      forgetDoc(lastDoc)
+    }
+  }
+  const requestedUrl = params.get('url')
+  if (requestedDoc === null && requestedUrl !== null && /^https?:\/\//i.test(requestedUrl.trim())) {
+    const url = requestedUrl.trim()
+    setComposerMode('url')
+    els.url.value = url
+    showNotice('已填入链接，点击“读取并翻译”。')
+    if (params.get('start') === '1') void startRead(url)
+  }
+  void detectReadingInbox()
 }
 
 els.form.addEventListener('submit', event => {
   event.preventDefault()
+  if (state.busy) return
+  if (state.composerMode === 'text') {
+    const text = els.text.value.trim()
+    if (text === '') {
+      showNotice('请先粘贴要翻译的文本。', true)
+      return
+    }
+    void startText(text)
+    return
+  }
   const url = els.url.value.trim()
-  if (url === '' || state.busy) return
+  if (url === '') return
   void startRead(url)
+})
+
+for (const button of els.composerModes) {
+  button.addEventListener('click', () => setComposerMode(button.dataset.composeMode))
+}
+
+els.text.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault()
+    els.form.requestSubmit()
+  }
 })
 
 els.refreshDocs.addEventListener('click', () => {
@@ -418,17 +682,64 @@ els.docs.addEventListener('click', event => {
   void openDoc(button.dataset.docId).catch(error => showNotice(error.message, true))
 })
 
+els.blocks.addEventListener('click', event => {
+  const button = event.target.closest('[data-retry-block]')
+  if (button === null) return
+  void retryBlock(button.dataset.retryBlock)
+})
+
 for (const button of $$('.view-switch button')) {
   button.addEventListener('click', () => setView(button.dataset.view))
 }
 
 els.retry.addEventListener('click', () => void retryDoc())
 els.delete.addEventListener('click', () => void deleteDoc())
+els.printBtn.addEventListener('click', () => window.print())
+els.copyBtn.addEventListener('click', async () => {
+  if (state.doc === null) return
+  const text = state.doc.blocks
+    .filter(block => block.translatable && block.translation)
+    .map(block => block.translation)
+    .join('\n\n')
+  if (text === '') {
+    showNotice('还没有可复制的译文。', true)
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(text)
+    showNotice('已复制全部译文。')
+  } catch {
+    showNotice('复制失败，请手动选择文本。', true)
+  }
+})
+els.fontSmaller.addEventListener('click', () => stepFont(-1))
+els.fontReset.addEventListener('click', () => applyFontScale(100))
+els.fontLarger.addEventListener('click', () => stepFont(1))
 
 els.glossaryBtn.addEventListener('click', () => void openGlossary())
 els.glossaryClose.addEventListener('click', () => els.glossaryDialog.close())
 els.glossaryDialog.addEventListener('click', event => {
   if (event.target === els.glossaryDialog) els.glossaryDialog.close()
+})
+
+els.glossaryExport.href = `${API}/glossary/export`
+els.glossaryImport.addEventListener('click', () => els.glossaryFile.click())
+els.glossaryFile.addEventListener('change', async () => {
+  const file = els.glossaryFile.files?.[0]
+  if (file === undefined) return
+  try {
+    const parsed = JSON.parse(await file.text())
+    const terms = Array.isArray(parsed) ? parsed : parsed.terms
+    if (!Array.isArray(terms)) throw new Error('JSON 里没有 terms 数组')
+    const data = await api('/glossary/import', { method: 'POST', body: { terms } })
+    state.glossary = data.terms
+    renderGlossary()
+    showGlossaryNotice(`导入完成：新增 ${data.added}，更新 ${data.updated}，跳过 ${data.skipped}。`)
+  } catch (error) {
+    showGlossaryNotice(error instanceof Error ? error.message : String(error), true)
+  } finally {
+    els.glossaryFile.value = ''
+  }
 })
 
 els.glossaryForm.addEventListener('submit', async event => {
@@ -469,9 +780,24 @@ els.glossaryList.addEventListener('click', async event => {
   }
 })
 
+let scrollTimer = null
+function scheduleScrollSave() {
+  if (state.doc === null || scrollTimer !== null) return
+  scrollTimer = setTimeout(() => {
+    scrollTimer = null
+    saveScroll()
+  }, 300)
+}
+
+window.addEventListener('scroll', scheduleScrollSave, { passive: true })
+els.reader.addEventListener('scroll', scheduleScrollSave, { passive: true })
+
 window.addEventListener('beforeunload', () => {
   if (state.poll !== null) clearInterval(state.poll)
+  saveScroll()
 })
 
 setView(state.view)
+setComposerMode('url')
+applyFontScale(state.fontScale, false)
 void init()

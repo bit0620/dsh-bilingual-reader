@@ -54,6 +54,63 @@ test('translates batches with bounded concurrency', async () => {
   }
 })
 
+test('warns when a translation ignores a selected glossary term', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-bilingual-quality-'))
+  try {
+    const config = loadConfig({ DSH_BILINGUAL_READER_DIR: dir })
+    const store = new BilingualStore(config, {
+      complete: async user => {
+        const payload = JSON.parse(user)
+        return {
+          text: JSON.stringify({ translations: payload.blocks.map(text => `【译】${text}`) }),
+        }
+      },
+    })
+    await store.ready()
+    await store.glossary.add('token', '令牌')
+    await store.glossary.flush()
+
+    const doc = await store.createDoc({ markdown: 'The token budget is limited.', title: 'Glossary quality' })
+    await store.startJob(doc)
+    const done = await store.waitForJob(doc.id, { timeoutMs: 10_000 })
+    assert.equal(done.status, 'done')
+    assert.match(done.blocks[0].warning, /术语未使用：token/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('retrying one block bypasses the cache and calls the model again', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-bilingual-retry-block-'))
+  try {
+    const config = loadConfig({ DSH_BILINGUAL_READER_DIR: dir })
+    let calls = 0
+    const store = new BilingualStore(config, {
+      complete: async user => {
+        calls += 1
+        const payload = JSON.parse(user)
+        return {
+          text: JSON.stringify({ translations: payload.blocks.map(text => `【译】${text}`) }),
+        }
+      },
+    })
+    await store.ready()
+    const doc = await store.createDoc({ markdown: 'Hello retry block.', title: 'Retry' })
+    await store.startJob(doc)
+    await store.waitForJob(doc.id, { timeoutMs: 10_000 })
+    const firstRunCalls = calls
+    assert.equal(firstRunCalls, 1)
+
+    await store.retryBlock(doc.id, 0)
+    const done = await store.waitForJob(doc.id, { timeoutMs: 10_000 })
+    assert.equal(done.status, 'done')
+    assert.equal(calls, firstRunCalls + 1)
+    assert.match(done.blocks[0].translation, /【译】Hello retry block\./)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('keeps the glossary hash stable while a run is in flight', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-bilingual-glossary-run-'))
   try {

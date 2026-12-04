@@ -101,22 +101,69 @@ code, pre {
 
 .top-actions { display: flex; align-items: center; gap: 8px; }
 
+.font-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 1px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+}
+
+.font-control .icon-button {
+  width: 30px;
+  height: 26px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.font-control .icon-button:disabled { opacity: 0.4; cursor: default; }
+
 .composer {
   padding: 14px 22px 10px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
 }
 
+.composer-modes {
+  display: flex;
+  gap: 2px;
+  max-width: 1200px;
+  margin: 0 auto 8px;
+  width: fit-content;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+}
+
+.composer-modes button {
+  border: 0;
+  background: transparent;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.composer-modes button.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .composer form {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   max-width: 1200px;
   margin: 0 auto;
 }
 
-#url-input {
-  flex: 1;
-  min-width: 0;
+#url-input,
+#text-input {
   padding: 10px 14px;
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -124,7 +171,19 @@ code, pre {
   outline: none;
 }
 
-#url-input:focus, select:focus, input:focus {
+#url-input {
+  flex: 1;
+  min-width: 0;
+}
+
+#text-input {
+  flex: 1 1 100%;
+  min-height: 96px;
+  resize: vertical;
+  font: inherit;
+}
+
+#url-input:focus, #text-input:focus, select:focus, input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
@@ -390,6 +449,23 @@ select {
 }
 .badge.warn { background: rgba(162, 105, 27, 0.14); color: var(--warn); }
 
+.badge-action {
+  margin-left: 6px;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.badge-action:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .blocks.view-original .block,
 .blocks.view-translation .block {
   grid-template-columns: minmax(0, 1fr);
@@ -425,6 +501,12 @@ select {
 .dialog-head { display: flex; align-items: center; justify-content: space-between; }
 .dialog-head h2 { margin: 0; font-size: 18px; }
 .dialog-hint { color: var(--muted); font-size: 12px; margin: 6px 0 12px; }
+
+.glossary-tools {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
 
 .glossary-list {
   max-height: 300px;
@@ -467,6 +549,32 @@ select {
 }
 .glossary-form input#term-note { grid-column: 1 / -1; }
 .glossary-form .button { grid-column: 1 / -1; justify-self: start; }
+
+@media print {
+  :root { color-scheme: light; }
+  body { background: #fff; color: #000; }
+  .topbar, .composer, .sidebar, .doc-actions, .progress, .doc-status, .badge-action {
+    display: none !important;
+  }
+  .layout { display: block; }
+  .reader { padding: 0; overflow: visible; }
+  .doc-view { max-width: none; }
+  .block {
+    display: block;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    border-bottom: 1px solid #ddd;
+    padding: 10px 0;
+  }
+  .trans {
+    margin-top: 6px;
+    padding: 6px 10px;
+    border-left: 2px solid #999;
+    background: #f5f5f5;
+  }
+  .blocks.view-original .trans, .blocks.view-translation .orig { display: none; }
+  a { color: #000; text-decoration: none; }
+}
 
 @media (max-width: 860px) {
   .topbar { padding: 12px 14px; }

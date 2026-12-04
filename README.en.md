@@ -17,10 +17,11 @@ DSH already has 297 translation-related plugins, but most cover a single entry p
 This plugin replicates the core experience of Immersive Translate and Read Frog, but in a DSH-native way:
 
 - **Bilingual next to the original** — every paragraph keeps its translation underneath; no separate translation window.
+- **Web page or pasted text** — fetch a public article, or switch to **Paste text** when a login wall or SPA blocks extraction.
 - **Read while it translates** — finished paragraphs appear in place, and progress updates replace only the blocks that changed, so your scroll position stays put.
 - **Structure preserved** — code blocks, inline code, LaTeX, link URLs, tables and heading levels are protected; dropped tokens are detected and retried.
 - **Token-efficient** — blocks are batched into one request; translations are cached by `original + target language + glossary hash`.
-- **Reusable** — a glossary enforces consistent terms; bilingual Markdown exports; agents read and write the same data.
+- **Reusable** — a glossary enforces consistent terms, and translations that miss a required term or look untranslated are flagged for review; bilingual Markdown exports; agents read and write the same data.
 - **Local-first** — data lives in `~/.dsh-bilingual-reader/`; no telemetry, no separate API key.
 
 ## Install
@@ -51,13 +52,16 @@ Restart DSH and open **Bilingual Reader** in the sidebar. The plugin uses the **
 
 ### Sidebar
 
-Paste a public article URL, choose the target language (Simplified Chinese, Traditional Chinese, English, Japanese, Korean) and click **Read and translate**.
+Paste a public article URL, choose the target language (Simplified Chinese, Traditional Chinese, English, Japanese, Korean) and click **Read and translate**. If a page cannot be extracted, switch to **Paste text** and translate Markdown or plain text directly.
 
 - **Inline** (default) — the translation sits directly under each paragraph, best for narrow windows and immersive reading.
 - **Bilingual** — original on the left, translation on the right.
 - **Original** / **Translation** — single-column reading; the view choice is remembered.
-- **Glossary** — add terms such as `token → 令牌`; translations must use them.
+- **Text size and position** — A− / A / A+ in the top bar; the setting is remembered, and each document reopens at your last scroll position. Opening the sidebar again resumes the last document; `?doc=<id>` opens a specific one, `?url=<link>` prefills a URL, and `start=1` begins translation.
+- **Glossary** — add terms such as `token → 令牌`; translations must use them, **Retry this block** bypasses the cache for a fresh attempt, and JSON import/export makes the glossary easy to back up or move.
 - **Export bilingual Markdown** — headings, lists, tables and code blocks are kept.
+- **Print** — reader layout with navigation, sidebar and action buttons hidden.
+- **Copy translations** — copy all translated blocks as Markdown for notes or chat.
 - **Retry failed blocks** — completed blocks are not translated again.
 
 ### Command
@@ -98,6 +102,7 @@ The command returns a document id immediately; translation continues in the back
 | `DSH_BILINGUAL_BATCH_CHARS` | `3500` | Max characters per request |
 | `DSH_BILINGUAL_CONCURRENCY` | `2` | Concurrent translation batches (1–4) |
 | `DSH_BILINGUAL_MAX_BLOCKS` | `400` | Max blocks per document |
+| `DSH_BILINGUAL_MAX_TRANSLATE_CHARS` | `20000` | Pasted-text and ad-hoc translation limit |
 | `DSH_BILINGUAL_MAX_BYTES` | `5242880` | Page size cap |
 | `DSH_BILINGUAL_TIMEOUT_MS` | `20000` | Fetch timeout |
 | `DSH_BILINGUAL_PROXY` | environment proxy | Fetch proxy |
@@ -113,17 +118,29 @@ The command returns a document id immediately; translation continues in the back
 
 ## Limitations
 
-- Public pages only; login walls, SPAs and anti-bot pages may fail extraction and will suggest pasting the text.
+- Public pages only; login walls, SPAs and anti-bot pages may fail extraction. Switch to **Paste text** to translate the body directly.
 - No PDF/EPUB/DOCX layout translation in v0.1; convert PDFs to Markdown first.
 - Does not translate assistant replies (covered by `dsh-bilingual` / `dsh-think-translate`); it focuses on web and document reading.
 - Translation quality depends on the DSH default model; malformed batch responses fall back to single blocks.
 - Cache entries are shared across documents; changing the glossary produces new cache keys.
 
+## FAQ
+
+**Does this conflict with `dsh-reading-inbox`?** No. The inbox saves, organizes, searches and annotates; the bilingual reader fetches the article, translates it and shows the parallel text. With both installed, web documents get a **Save to reading inbox** action.
+
+**What content is supported?** Public web pages, or Markdown/plain text pasted directly. PDF, EPUB and DOCX layout translation are out of scope; convert them to Markdown first.
+
+**Which model does it use?** The DSH default model, with no separate API key. If the profile has no model, the UI explains it; translated documents remain readable.
+
+**What does "glossary miss" mean?** The translation did not use the target term configured in the glossary. Edit the term and click **Retry this block** to bypass the cache for that block.
+
+**Where is the data?** `~/.dsh-bilingual-reader/` by default, containing documents, cache and glossary; override it with `DSH_BILINGUAL_READER_DIR`.
+
 ## Development
 
 ```sh
 npm install
-npm test          # 36 tests: segmentation, protection, prompts, cache, glossary, security, store/translator
+npm test          # 47 tests: segmentation, protection, prompts, cache, glossary, quality checks, security, store/translator, HTTP routes
 npm run verify    # local HTTP fixture → fetch → translate → export → cache
 npm run dev       # local UI with a demo model: http://127.0.0.1:4183/dsh-bilingual-reader/
 ```
@@ -132,12 +149,17 @@ Demo article for `npm run dev`: `http://127.0.0.1:4183/demo-article.html`.
 
 Architecture and data layout: [docs/architecture.md](docs/architecture.md).
 
+## Related
+
+- [dsh-reading-inbox](https://github.com/bit0620/dsh-reading-inbox) — a local read-later inbox. When both plugins are installed, web documents get a **Save to reading inbox** action that hands the original URL to the inbox for archiving and search.
+
 ## Inspiration
 
 Product shape inspired by [Immersive Translate](https://github.com/immersive-translate/immersive-translate), [Read Frog](https://github.com/tomode1/read-frog), [NextAI Translator](https://github.com/nextai-translator/nextai-translator) and [Saladict](https://github.com/crimx/ext-saladict). The implementation is independent; no affiliation.
 
 ## Release notes
 
+- [v0.2.0](docs/release-v0.2.0.md): paste-text mode, reading-inbox handoff, translation quality warnings, text-size controls and a render cache.
 - [v0.1.1](docs/release-v0.1.1.md): inline bilingual view by default, incremental progress rendering, parallel batches, cache and write consistency fixes.
 - [v0.1.0](docs/release-v0.1.0.md): first release — web/document bilingual reading, glossary, cache, export and agent tools.
 

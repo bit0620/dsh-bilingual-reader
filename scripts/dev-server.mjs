@@ -35,7 +35,7 @@ const [route] = createRoutes({
 })
 
 const fixture = await readFile(new URL('../test/fixtures/article.html', import.meta.url), 'utf8')
-const port = Number(process.env.PORT) || 4183
+const port = Number(process.env.PORT) || Number(process.argv[2]) || 4183
 
 const server = createServer((req, res) => {
   if (req.url === '/demo-article.html') {

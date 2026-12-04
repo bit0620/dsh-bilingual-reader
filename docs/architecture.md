@@ -51,6 +51,7 @@ URL ──fetchHtml──> HTML ──Readability + Turndown──> Markdown
 - 一个批次失败会拆成单段重试；单段仍失败只标记该段，不影响其他段落。
 - 模型丢失保护 token 时先重试单段；仍丢失则保留译文并给该段加 `warning`，不会静默删掉链接或代码。
 - 所有写文件使用唯一临时文件 + rename，避免半截 JSON；同一 store 的文档写入串行化，并行批次不会用旧快照覆盖新快照。
+- HTTP 轮询返回的块 HTML 按内容哈希缓存，未变化段落不会重复执行 marked + sanitize-html；缓存有上限并在超限时清空。
 
 ## 安全边界
 

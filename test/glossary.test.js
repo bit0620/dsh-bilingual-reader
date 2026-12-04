@@ -47,6 +47,26 @@ test('hash changes with terms', async () => {
   })
 })
 
+test('imports terms with add, update and skip counts', async () => {
+  await withTempDir(async dir => {
+    const glossary = new Glossary({ file: join(dir, 'glossary.json'), limit: 2 })
+    await glossary.ready()
+    glossary.add('token', '令牌')
+    const result = glossary.importTerms([
+      { source: 'alpha', target: '因子' },
+      { source: 'TOKEN', target: '令牌（更新）' },
+      { source: '', target: '空' },
+      { source: 'gamma', target: '伽马' },
+      { source: 'delta', target: '德尔塔' },
+    ])
+    assert.equal(result.added, 1)
+    assert.equal(result.updated, 1)
+    assert.equal(result.skipped, 3)
+    assert.equal(result.terms.length, 2)
+    assert.equal(result.terms.find(term => term.source === 'token').target, '令牌（更新）')
+  })
+})
+
 test('rejects invalid terms and the limit', async () => {
   await withTempDir(async dir => {
     const glossary = new Glossary({ file: join(dir, 'glossary.json'), limit: 2 })

@@ -1,0 +1,199 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { createServer, request as httpRequest } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { loadConfig } from '../src/config.js'
+import { PREFIX, createRoutes } from '../src/routes.js'
+import { BilingualStore } from '../src/store.js'
+
+function translateBlocks(text) {
+  return text
+    .split('\n\n')
+    .map(block => {
+      if (block.startsWith('```')) return block
+      if (/^#{1,6}\s+/.test(block)) return block.replace(/^(#{1,6})\s+/, '$1 【译】')
+      return `【译】${block}`
+    })
+    .join('\n\n')
+}
+
+const complete = async user => {
+  const payload = JSON.parse(user)
+  return {
+    text: JSON.stringify({
+      translations: payload.blocks.map(text => translateBlocks(text)),
+    }),
+  }
+}
+
+function request(port, path, options = {}) {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest({
+      host: '127.0.0.1',
+      port,
+      path,
+      method: options.method ?? 'GET',
+      headers: {
+        ...(options.body === undefined ? {} : { 'content-type': 'application/json' }),
+        ...(options.headers ?? {}),
+      },
+    }, response => {
+      const chunks = []
+      response.on('data', chunk => chunks.push(chunk))
+      response.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8')
+        let body = {}
+        try {
+          body = JSON.parse(raw)
+        } catch {
+          body = { raw }
+        }
+        resolve({ status: response.statusCode, body })
+      })
+    })
+    request.on('error', reject)
+    request.end(options.body === undefined ? undefined : JSON.stringify(options.body))
+  })
+}
+
+async function withServer(fn) {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-bilingual-routes-'))
+  const store = new BilingualStore(
+    loadConfig({ DSH_BILINGUAL_READER_DIR: dir }),
+    { complete },
+  )
+  await store.ready()
+  const [route] = createRoutes({ store, webDir: join(process.cwd(), 'web') })
+  const server = createServer((req, res) => {
+    Promise.resolve(route.handler(req, res)).catch(error => {
+      if (!res.headersSent) {
+        res.writeHead(500, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }))
+      } else {
+        res.destroy()
+      }
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
+  try {
+    return await fn({ store, port })
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    await Promise.all([...store.jobs.values()].map(job => job.promise.catch(() => {})))
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+test('read-text creates, translates and stores a pasted document', async () => {
+  await withServer(async ({ store, port }) => {
+    const created = await request(port, `${PREFIX}/api/read-text`, {
+      method: 'POST',
+      body: { text: '# Pasted title\n\nHello world.', targetLang: 'zh-CN' },
+    })
+    assert.equal(created.status, 200)
+    assert.equal(created.body.ok, true)
+    assert.equal(created.body.doc.title, 'Pasted title')
+    assert.ok(['pending', 'running'].includes(created.body.doc.status))
+
+    const done = await store.waitForJob(created.body.doc.id, { timeoutMs: 10_000 })
+    assert.equal(done.status, 'done')
+    assert.equal(done.stats.failed, 0)
+
+    const got = await request(port, `${PREFIX}/api/docs/${created.body.doc.id}`)
+    assert.equal(got.status, 200)
+    assert.equal(got.body.doc.meta.source, 'paste')
+    assert.match(got.body.doc.blocks[0].translationHtml, /【译】Pasted title/)
+    assert.match(got.body.doc.blocks[1].translationHtml, /【译】Hello world\./)
+
+    const gotAgain = await request(port, `${PREFIX}/api/docs/${created.body.doc.id}`)
+    assert.deepEqual(gotAgain.body.doc.blocks, got.body.doc.blocks)
+
+    const retried = await request(port, `${PREFIX}/api/docs/${created.body.doc.id}/blocks/1/retry`, {
+      method: 'POST',
+    })
+    assert.equal(retried.status, 200)
+    const retriedDone = await store.waitForJob(created.body.doc.id, { timeoutMs: 10_000 })
+    assert.equal(retriedDone.status, 'done')
+
+    const missingBlock = await request(port, `${PREFIX}/api/docs/${created.body.doc.id}/blocks/999/retry`, {
+      method: 'POST',
+    })
+    assert.equal(missingBlock.status, 400)
+    assert.match(missingBlock.body.error, /找不到段落/)
+
+    const list = await request(port, `${PREFIX}/api/docs`)
+    assert.equal(list.status, 200)
+    assert.ok(list.body.docs.some(doc => doc.id === created.body.doc.id))
+
+    const exported = await request(port, `${PREFIX}/api/docs/${created.body.doc.id}/export`)
+    assert.equal(exported.status, 200)
+    assert.match(exported.body.raw, /# Pasted title/)
+    assert.match(exported.body.raw, /【译】Hello world\./)
+
+    const deleted = await request(port, `${PREFIX}/api/docs/${created.body.doc.id}`, { method: 'DELETE' })
+    assert.equal(deleted.status, 200)
+    const gone = await request(port, `${PREFIX}/api/docs/${created.body.doc.id}`)
+    assert.equal(gone.status, 404)
+  })
+})
+
+test('exports and imports glossary terms', async () => {
+  await withServer(async ({ port }) => {
+    await request(port, `${PREFIX}/api/glossary`, {
+      method: 'POST',
+      body: { action: 'add', source: 'token', target: '令牌' },
+    })
+
+    const exported = await request(port, `${PREFIX}/api/glossary/export`)
+    assert.equal(exported.status, 200)
+    assert.ok(exported.body.terms.some(term => term.source === 'token' && term.target === '令牌'))
+
+    const imported = await request(port, `${PREFIX}/api/glossary/import`, {
+      method: 'POST',
+      body: {
+        terms: [
+          { source: 'alpha', target: '因子' },
+          { source: 'TOKEN', target: '令牌（更新）' },
+        ],
+      },
+    })
+    assert.equal(imported.status, 200)
+    assert.equal(imported.body.added, 1)
+    assert.equal(imported.body.updated, 1)
+
+    const list = await request(port, `${PREFIX}/api/glossary`)
+    assert.equal(list.body.terms.length, 2)
+    assert.equal(list.body.terms.find(term => term.source === 'token').target, '令牌（更新）')
+  })
+})
+
+test('rejects cross-site requests even on loopback', async () => {
+  await withServer(async ({ port }) => {
+    const blocked = await request(port, `${PREFIX}/api/health`, {
+      headers: { 'sec-fetch-site': 'cross-site' },
+    })
+    assert.equal(blocked.status, 403)
+    assert.match(blocked.body.error, /loopback-only/)
+  })
+})
+
+test('read-text rejects empty and oversized text', async () => {
+  await withServer(async ({ port }) => {
+    const empty = await request(port, `${PREFIX}/api/read-text`, {
+      method: 'POST',
+      body: { text: '   ' },
+    })
+    assert.equal(empty.status, 400)
+    assert.match(empty.body.error, /缺少 text/)
+
+    const oversized = await request(port, `${PREFIX}/api/read-text`, {
+      method: 'POST',
+      body: { text: 'x'.repeat(20_001) },
+    })
+    assert.equal(oversized.status, 400)
+    assert.match(oversized.body.error, /字符上限/)
+  })
+})

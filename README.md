@@ -17,10 +17,11 @@ DSH 里已经有 297 个和翻译相关的插件，但大多只覆盖一个入�
 这个插件复刻的是 Immersive Translate / 陪读蛙最核心的体验，但按 DSH 的方式做：
 
 - **双语贴着原文**：每段原文下方就是译文，不跳转到另一个翻译窗口。
+- **网页或粘贴文本**：公开文章直接抓正文；登录墙、SPA 可以切到“粘贴文本”，不离开阅读器。
 - **边译边读**：完成的段落立即出现，进度更新只替换变化的段落，不会重置滚动位置。
 - **保结构**：代码块、行内代码、公式、链接 URL、表格、标题层级不翻译；模型丢失保护片段会被检测并重试。
 - **省 token**：多段合并成一次请求；按“原文 + 目标语言 + 术语表哈希”缓存，重复段落不再调用模型。
-- **可沉淀**：术语表强制统一译法；双语 Markdown 可导出；Agent 可以读写同一份数据。
+- **可沉淀**：术语表强制统一译法，译文没用上指定术语或疑似未翻译时会标记出来；双语 Markdown 可导出；Agent 可以读写同一份数据。
 - **本地优先**：数据在 `~/.dsh-bilingual-reader/`，不发送遥测，不引入独立 API key。
 
 ## 安装
@@ -51,13 +52,17 @@ dsh plugin --profile web add file:C:/path/to/dsh-bilingual-reader
 
 ### 侧栏
 
-粘贴公开网页链接，选择目标语言（简体中文 / 繁體中文 / English / 日本語 / 한국어），点击“读取并翻译”。
+粘贴公开网页链接，选择目标语言（简体中文 / 繁體中文 / English / 日本語 / 한국어），点击“读取并翻译”；抓不到正文的页面可以切到“粘贴文本”，直接翻译 Markdown 或纯文本。
 
 - **上下**（默认）：原文在上，译文紧随其下，适合窄窗口和沉浸阅读。
 - **对照**：左原文、右译文。
 - **原文** / **译文**：单栏阅读；视图选择会记住。
-- **术语表**：添加 `token → 令牌` 这类术语，翻译时强制使用。
+- **字号与位置**：顶栏 A− / A / A+ 调整正文大小，选择会记住；每篇文档的阅读位置也会保存，重新打开回到上次处。
+- **继续阅读**：再次打开侧栏会自动恢复上次文档；也支持 `?doc=<id>` 直接打开某一篇，`?url=<链接>` 预填链接，加 `start=1` 可直接开始翻译。
+- **术语表**：添加 `token → 令牌` 这类术语，翻译时强制使用；质量提示旁的“重试此段”会绕过缓存重新翻译该段；支持 JSON 导入/导出，方便备份和换机器。
 - **导出双语 Markdown**：保留标题、列表、表格和代码块。
+- **打印**：按阅读版式输出，自动隐藏导航、侧栏和操作按钮。
+- **复制译文**：一键复制全部译文 Markdown，方便贴进笔记或对话。
 - 失败的段落可以“重试失败段”，不会重跑已完成的段落。
 
 ### 命令
@@ -98,6 +103,7 @@ dsh plugin --profile web add file:C:/path/to/dsh-bilingual-reader
 | `DSH_BILINGUAL_BATCH_CHARS` | `3500` | 每次请求最多字符数 |
 | `DSH_BILINGUAL_CONCURRENCY` | `2` | 同时翻译的批次数（1–4） |
 | `DSH_BILINGUAL_MAX_BLOCKS` | `400` | 单篇最多段落数 |
+| `DSH_BILINGUAL_MAX_TRANSLATE_CHARS` | `20000` | 粘贴文本 / 即时翻译字符上限 |
 | `DSH_BILINGUAL_MAX_BYTES` | `5242880` | 页面大小上限 |
 | `DSH_BILINGUAL_TIMEOUT_MS` | `20000` | 抓取超时 |
 | `DSH_BILINGUAL_PROXY` | 环境代理 | 抓取代理 |
@@ -113,17 +119,29 @@ dsh plugin --profile web add file:C:/path/to/dsh-bilingual-reader
 
 ## 限制
 
-- 只支持公开页面；登录墙、SPA、反爬页可能提取失败，会提示改用粘贴正文。
+- 只支持公开页面；登录墙、SPA、反爬页可能提取失败，可以切到“粘贴文本”直接翻译正文。
 - 第一版不做 PDF / EPUB / DOCX 版面翻译；PDF 可以先用其他工具转 Markdown。
 - 不翻译助手回复（已有 `dsh-bilingual` / `dsh-think-translate` 覆盖），专注网页与文档阅读。
 - 翻译质量取决于 DSH 默认模型；批量解析失败会自动降级到单段。
 - 缓存按段落命中，跨文档共享；修改术语表会产生新的缓存键。
 
+## 常见问题
+
+**和 `dsh-reading-inbox` 冲突吗？** 不冲突：阅读箱负责收藏、归档、检索和批注，双语阅读负责抓正文、翻译和对照阅读。同时安装后，双语阅读的网页文档会出现“存入阅读箱”。
+
+**支持哪些内容？** 公开网页，或直接粘贴 Markdown / 纯文本。PDF、EPUB、DOCX 版面翻译暂不支持，可以先把内容转成 Markdown。
+
+**用的哪个模型？** DSH 默认模型，不需要单独的 API key；没有配置模型时界面会提示，已翻译文档仍可浏览。
+
+**“术语未命中”是什么意思？** 译文没有使用术语表里为该词指定的译法。可以修改术语后点“重试此段”，会绕过缓存重新翻译该段。
+
+**数据在哪里？** 默认 `~/.dsh-bilingual-reader/`，包括文档、缓存和术语表；可以用 `DSH_BILINGUAL_READER_DIR` 改位置。
+
 ## 开发
 
 ```sh
 npm install
-npm test          # 36 项单测：切分、保护、提示词、缓存、术语表、安全、store/translator
+npm test          # 47 项单测：切分、保护、提示词、缓存、术语表、质量检查、安全、store/translator、HTTP 路由
 npm run verify    # 本地 HTTP fixture → 抓取 → 翻译 → 导出 → 缓存
 npm run dev       # 带示范模型的本地 UI：http://127.0.0.1:4183/dsh-bilingual-reader/
 ```
@@ -132,12 +150,17 @@ npm run dev       # 带示范模型的本地 UI：http://127.0.0.1:4183/dsh-bili
 
 架构与数据格式见 [docs/architecture.md](docs/architecture.md)。
 
+## 相关项目
+
+- [dsh-reading-inbox](https://github.com/bit0620/dsh-reading-inbox) — 本地阅读收件箱。同时安装后，双语阅读的网页文档会出现“存入阅读箱”，把原文链接交给阅读箱归档和后续检索。
+
 ## 灵感与致谢
 
 产品形态参考 [Immersive Translate](https://github.com/immersive-translate/immersive-translate)、[陪读蛙 Read Frog](https://github.com/tomode1/read-frog)、[NextAI Translator](https://github.com/nextai-translator/nextai-translator) 和 [Saladict](https://github.com/crimx/ext-saladict)；代码为独立实现，与这些项目没有隶属关系。
 
 ## 版本说明
 
+- [v0.2.0](docs/release-v0.2.0.md)：粘贴文本、阅读箱集成、翻译质量提示、阅读字号与渲染缓存。
 - [v0.1.1](docs/release-v0.1.1.md)：默认“上下对照”视图，逐段渐进更新，批量并行翻译，缓存与并发写入修正。
 - [v0.1.0](docs/release-v0.1.0.md)：首个版本，网页/文档双语阅读、术语表、缓存、导出与 Agent 工具。
 

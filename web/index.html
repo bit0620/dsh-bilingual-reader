@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>双语阅读 · DSH</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./style.css?v=0.2.0">
 </head>
 <body>
   <div id="app">
@@ -18,13 +18,23 @@
         </div>
       </div>
       <div class="top-actions">
+        <div class="font-control" role="group" aria-label="阅读字号">
+          <button type="button" id="font-smaller" class="icon-button" aria-label="减小字号" title="减小字号">A−</button>
+          <button type="button" id="font-reset" class="icon-button" aria-label="恢复默认字号" title="恢复默认字号">A</button>
+          <button type="button" id="font-larger" class="icon-button" aria-label="增大字号" title="增大字号">A+</button>
+        </div>
         <button type="button" id="glossary-btn" class="button ghost">术语表 <span id="glossary-count">0</span></button>
       </div>
     </header>
 
     <section class="composer">
+      <div class="composer-modes" role="group" aria-label="输入方式">
+        <button type="button" data-compose-mode="url" class="active" aria-pressed="true">网页链接</button>
+        <button type="button" data-compose-mode="text" aria-pressed="false">粘贴文本</button>
+      </div>
       <form id="read-form" autocomplete="off">
         <input id="url-input" type="url" placeholder="粘贴网页链接，例如 https://example.com/article" required>
+        <textarea id="text-input" rows="4" placeholder="粘贴 Markdown 或纯文本，最多 20000 字符" required hidden></textarea>
         <select id="lang-select" aria-label="目标语言"></select>
         <button type="submit" id="read-btn" class="button primary">读取并翻译</button>
       </form>
@@ -36,7 +46,7 @@
       <aside class="sidebar" aria-label="最近文档">
         <div class="sidebar-head">
           <h2>最近</h2>
-          <button type="button" id="refresh-docs" class="icon-button" title="刷新">↻</button>
+          <button type="button" id="refresh-docs" class="icon-button" title="刷新" aria-label="刷新最近文档">↻</button>
         </div>
         <div id="docs" class="docs"></div>
       </aside>
@@ -45,7 +55,7 @@
         <div id="empty" class="empty-state">
           <div class="empty-mark" aria-hidden="true">译</div>
           <h2>把网页读成双语</h2>
-          <p>粘贴一个公开文章链接，或让 Agent 调用 <code>bilingual_read_url</code>。代码、公式、链接和表格保持原样，只翻译正文。</p>
+          <p>粘贴一个公开文章链接或一段正文，也可以让 Agent 调用 <code>bilingual_read_url</code>。代码、公式、链接和表格保持原样，只翻译正文。</p>
           <ul>
             <li>上下 / 对照 / 原文 / 译文四种视图</li>
             <li>术语表 + 内容哈希缓存，重复段落不再调用模型</li>
@@ -66,12 +76,15 @@
                 <button type="button" data-view="original">原文</button>
                 <button type="button" data-view="translation">译文</button>
               </div>
+              <button type="button" id="print-btn" class="button">打印</button>
+              <button type="button" id="copy-btn" class="button" title="复制全部译文（Markdown）">复制译文</button>
               <a id="export-link" class="button" href="#" download>导出双语 Markdown</a>
+              <a id="inbox-link" class="button" href="#" target="_blank" rel="noopener" hidden>存入阅读箱</a>
               <button type="button" id="retry-btn" class="button" hidden>重试失败段</button>
               <button type="button" id="delete-btn" class="button danger">删除</button>
             </div>
           </div>
-          <div class="progress" aria-hidden="true"><div id="progress-bar"></div></div>
+          <div class="progress" id="progress-wrap" role="progressbar" aria-label="翻译进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="progress-bar"></div></div>
           <p class="doc-status" id="doc-status"></p>
           <article id="blocks" class="blocks view-inline"></article>
         </div>
@@ -84,6 +97,11 @@
         <button type="button" id="glossary-close" class="icon-button" aria-label="关闭">×</button>
       </div>
       <p class="dialog-hint">翻译时会强制使用这些译法。示例：token → 令牌。</p>
+      <div class="glossary-tools">
+        <a id="glossary-export" class="button small" href="#" download="dsh-bilingual-glossary.json">导出 JSON</a>
+        <button type="button" id="glossary-import" class="button small">导入 JSON</button>
+        <input type="file" id="glossary-file" accept="application/json,.json" hidden>
+      </div>
       <div id="glossary-list" class="glossary-list"></div>
       <form id="glossary-form" class="glossary-form" autocomplete="off">
         <input id="term-source" type="text" placeholder="原文术语" required maxlength="80">
@@ -94,6 +112,6 @@
       <p class="notice" id="glossary-notice" role="status" hidden></p>
     </dialog>
   </div>
-  <script src="./app.js"></script>
+  <script src="./app.js?v=0.2.0"></script>
 </body>
 </html>
