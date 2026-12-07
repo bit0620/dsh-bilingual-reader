@@ -1,3 +1,5 @@
+import { mentionsTerm } from './terms.js'
+
 function normalize(text) {
   return String(text ?? '')
     .replace(/^#{1,6}\s+/, '')
@@ -16,13 +18,12 @@ export function translationWarnings({ original, translation, glossary = [] } = {
   if (source.length >= 20 && source.toLocaleLowerCase() === target.toLocaleLowerCase()) {
     warnings.push('译文与原文相同')
   }
-  const haystack = target.toLocaleLowerCase()
   for (const term of glossary) {
     const sourceTerm = normalize(term?.source)
     const targetTerm = normalize(term?.target)
     if (sourceTerm === '' || targetTerm === '') continue
-    if (!source.toLocaleLowerCase().includes(sourceTerm.toLocaleLowerCase())) continue
-    if (!haystack.includes(targetTerm.toLocaleLowerCase())) {
+    if (!mentionsTerm(source, sourceTerm)) continue
+    if (!mentionsTerm(target, targetTerm)) {
       warnings.push(`术语未使用：${sourceTerm}`)
     }
   }

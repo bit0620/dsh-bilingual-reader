@@ -32,14 +32,26 @@ export class TranslationCache {
     return sha256(`${targetLang}\u0000${glossaryHash}\u0000${text}`)
   }
 
-  get(key) {
+  get(key, validate = null) {
     const entry = this.entries.get(key)
     if (entry === undefined) {
       this.misses += 1
       return null
     }
+    // A translation that lost a protected fragment (URL, inline code, LaTeX)
+    // must not be reused. Validate lazily and evict so the block is retried and
+    // the bad entry cannot poison later documents.
+    if (typeof validate === 'function' && !validate(entry.translation)) {
+      this.entries.delete(key)
+      this.misses += 1
+      return null
+    }
     this.hits += 1
     return entry.translation
+  }
+
+  delete(key) {
+    return this.entries.delete(key)
   }
 
   set(key, translation) {

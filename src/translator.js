@@ -174,7 +174,8 @@ export class Translator {
       if (block.status === 'done' || block.status === 'cached') continue
       const key = this.cache.key(block.original, doc.targetLang, glossaryHash)
       if (block.force !== true) {
-        const hit = this.cache.get(key)
+        const protection = protectInline(block.original)
+        const hit = this.cache.get(key, translation => protection.values.every(value => translation.includes(value)))
         if (hit !== null) {
           block.translation = hit
           block.status = 'cached'
@@ -282,6 +283,7 @@ export class Translator {
           context.glossaryHash,
           `模型丢失了保护片段：${restored.missing.length}`,
           terms,
+          true,
         )
         continue
       }
@@ -314,9 +316,11 @@ export class Translator {
         context.glossaryHash,
         restored.missing.length > 0 ? `模型丢失了保护片段：${restored.missing.length}` : '',
         terms,
+        restored.missing.length > 0,
       )
       return true
     } catch (error) {
+      if (context.signal?.aborted) throw error
       if (options.retryOnly) return false
       item.block.status = 'failed'
       item.block.error = error instanceof Error ? error.message : String(error)
@@ -324,7 +328,7 @@ export class Translator {
     }
   }
 
-  finishBlock(doc, block, translation, glossaryHash = this.glossary.hash(), warning = '', glossary = []) {
+  finishBlock(doc, block, translation, glossaryHash = this.glossary.hash(), warning = '', glossary = [], degraded = false) {
     const text = ensureHeadingPrefix(block.original, translation).trim()
     if (text === '') {
       block.status = 'failed'
@@ -336,8 +340,13 @@ export class Translator {
     block.error = ''
     const quality = translationWarnings({ original: block.original, translation: text, glossary })
     block.warning = [...new Set([warning, ...quality].filter(Boolean))].join('；')
-    const key = this.cache.key(block.original, doc.targetLang, glossaryHash)
-    this.cache.set(key, text)
+    // A degraded translation (model dropped a protected fragment) is shown
+    // with a warning but never cached: otherwise one bad model response would
+    // be silently reused by every later document.
+    if (!degraded) {
+      const key = this.cache.key(block.original, doc.targetLang, glossaryHash)
+      this.cache.set(key, text)
+    }
   }
 
   async translateText(text, options = {}) {

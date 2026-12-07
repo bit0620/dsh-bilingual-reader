@@ -180,6 +180,39 @@ test('rejects cross-site requests even on loopback', async () => {
   })
 })
 
+test('maps a retry on a running document to HTTP 409', async () => {
+  const conflict = async () => {
+    const error = new Error('文档正在翻译中，请等待当前任务结束')
+    error.status = 409
+    throw error
+  }
+  const fakeStore = {
+    ready: async () => {},
+    retryDoc: conflict,
+    retryBlock: conflict,
+  }
+  const [route] = createRoutes({ store: fakeStore, webDir: join(process.cwd(), 'web') })
+  const server = createServer((req, res) => {
+    Promise.resolve(route.handler(req, res)).catch(error => {
+      if (!res.headersSent) {
+        res.writeHead(500, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }))
+      }
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const port = server.address().port
+    const docRetry = await request(port, `${PREFIX}/api/docs/abc/retry`, { method: 'POST' })
+    assert.equal(docRetry.status, 409)
+    assert.match(docRetry.body.error, /正在翻译/)
+    const blockRetry = await request(port, `${PREFIX}/api/docs/abc/blocks/1/retry`, { method: 'POST' })
+    assert.equal(blockRetry.status, 409)
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
 test('read-text rejects empty and oversized text', async () => {
   await withServer(async ({ port }) => {
     const empty = await request(port, `${PREFIX}/api/read-text`, {

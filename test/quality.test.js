@@ -34,3 +34,23 @@ test('flags glossary terms that are missing from the translation', () => {
     [],
   )
 })
+
+test('does not treat a short term inside another word as a glossary hit', () => {
+  const glossary = [{ source: 'AI', target: '人工智能' }]
+  assert.deepEqual(
+    translationWarnings({
+      original: 'Spain is a country.',
+      translation: '西班牙是一个国家。',
+      glossary,
+    }),
+    [],
+  )
+  assert.deepEqual(
+    translationWarnings({
+      original: 'AI models are useful.',
+      translation: '模型很有用。',
+      glossary,
+    }),
+    ['术语未使用：AI'],
+  )
+})

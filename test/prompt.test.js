@@ -31,6 +31,20 @@ test('selectGlossary keeps only terms present in the batch', () => {
   assert.deepEqual(selectGlossary(terms, 'nothing relevant'), [])
 })
 
+test('selectGlossary does not match short terms inside unrelated words', () => {
+  const terms = [
+    { source: 'AI', target: '人工智能' },
+    { source: 'in', target: '入' },
+    { source: 'token', target: '令牌' },
+  ]
+  assert.deepEqual(selectGlossary(terms, 'Spain is a country.'), [])
+  assert.deepEqual(selectGlossary(terms, 'raining'), [])
+  assert.deepEqual(
+    selectGlossary(terms, 'AI models use a token budget.').map(term => term.source),
+    ['AI', 'token'],
+  )
+})
+
 test('glossaryHash is stable and order independent', () => {
   const a = glossaryHash([{ source: 'a', target: '甲' }, { source: 'b', target: '乙' }])
   const b = glossaryHash([{ source: 'b', target: '乙' }, { source: 'a', target: '甲' }])
@@ -62,7 +76,10 @@ test('parseBatchResponse accepts arrays, objects and fenced JSON', () => {
   assert.throws(() => parseBatchResponse('not json', 2), /JSON/)
 })
 
-test('parseBatchResponse pads missing entries with null', () => {
-  assert.deepEqual(parseBatchResponse('["甲"]', 2), ['甲', null])
+test('parseBatchResponse rejects a batch whose entry count does not match', () => {
+  assert.throws(() => parseBatchResponse('["甲"]', 2), /返回了 1 条译文，期望 2 条/)
+  assert.throws(() => parseBatchResponse('["甲","乙","丙"]', 2), /返回了 3 条译文，期望 2 条/)
+  assert.deepEqual(parseBatchResponse('["甲",null]', 2), ['甲', null])
+  assert.deepEqual(parseBatchResponse('["甲","乙"]', 2), ['甲', '乙'])
   assert.throws(() => parseBatchResponse('{"translations":[]}', 1), /没有返回任何译文/)
 })

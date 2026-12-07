@@ -111,6 +111,133 @@ test('retrying one block bypasses the cache and calls the model again', async ()
   }
 })
 
+test('falls back to single blocks when a batch returns the wrong entry count', async () => {
+  for (const extra of ['one', 'three']) {
+    const dir = await mkdtemp(join(tmpdir(), `dsh-bilingual-count-${extra}-`))
+    try {
+      const config = loadConfig({ DSH_BILINGUAL_READER_DIR: dir })
+      let calls = 0
+      const store = new BilingualStore(config, {
+        complete: async user => {
+          calls += 1
+          const payload = JSON.parse(user)
+          if (payload.blocks.length > 1) {
+            const translations = extra === 'three'
+              ? ['多一', '多二', '多三']
+              : ['只有一条']
+            return { text: JSON.stringify({ translations }) }
+          }
+          return {
+            text: JSON.stringify({ translations: payload.blocks.map(text => `【译】${text}`) }),
+          }
+        },
+      })
+      await store.ready()
+
+      const doc = await store.createDoc({
+        markdown: 'First paragraph.\n\nSecond paragraph.',
+        title: `Count ${extra}`,
+      })
+      await store.startJob(doc)
+      const done = await store.waitForJob(doc.id, { timeoutMs: 10_000 })
+
+      assert.equal(done.status, 'done')
+      assert.equal(done.stats.failed, 0)
+      assert.equal(calls, 3)
+      assert.match(done.blocks[0].translation, /【译】First paragraph\./)
+      assert.match(done.blocks[1].translation, /【译】Second paragraph\./)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test('does not cache translations that lost a protected fragment', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-bilingual-degraded-cache-'))
+  try {
+    const config = loadConfig({ DSH_BILINGUAL_READER_DIR: dir })
+    let calls = 0
+    const store = new BilingualStore(config, {
+      complete: async user => {
+        calls += 1
+        const payload = JSON.parse(user)
+        return {
+          text: JSON.stringify({ translations: payload.blocks.map(() => '译文没有链接') }),
+        }
+      },
+    })
+    await store.ready()
+
+    const markdown = 'Read https://example.com/docs now.'
+    const first = await store.createDoc({ markdown, title: 'Degraded' })
+    await store.startJob(first)
+    const firstDone = await store.waitForJob(first.id, { timeoutMs: 10_000 })
+    assert.equal(firstDone.status, 'done')
+    assert.match(firstDone.blocks[0].warning, /模型丢失了保护片段/)
+
+    const key = store.cache.key(markdown, 'zh-CN', store.glossary.hash())
+    assert.equal(store.cache.get(key), null)
+    const callsAfterFirst = calls
+
+    const second = await store.createDoc({ markdown, title: 'Degraded again' })
+    await store.startJob(second)
+    const secondDone = await store.waitForJob(second.id, { timeoutMs: 10_000 })
+    assert.equal(secondDone.status, 'done')
+    assert.equal(secondDone.stats.cacheHits, 0)
+    assert.match(secondDone.blocks[0].warning, /模型丢失了保护片段/)
+    assert.equal(calls > callsAfterFirst, true)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('rejects a cached translation that lost a protected fragment and heals the cache', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-bilingual-poison-cache-'))
+  try {
+    const config = loadConfig({ DSH_BILINGUAL_READER_DIR: dir })
+    let calls = 0
+    const store = new BilingualStore(config, {
+      complete: async user => {
+        calls += 1
+        const payload = JSON.parse(user)
+        return {
+          text: JSON.stringify({ translations: payload.blocks.map(text => text) }),
+        }
+      },
+    })
+    await store.ready()
+
+    const markdown = 'Read https://example.com/docs now.'
+    const first = await store.createDoc({ markdown, title: 'Good' })
+    await store.startJob(first)
+    await store.waitForJob(first.id, { timeoutMs: 10_000 })
+    const key = store.cache.key(markdown, 'zh-CN', store.glossary.hash())
+    assert.notEqual(store.cache.get(key), null)
+
+    store.cache.set(key, '坏译文没有链接')
+    const callsBeforePoison = calls
+
+    const second = await store.createDoc({ markdown, title: 'Poisoned' })
+    await store.startJob(second)
+    const secondDone = await store.waitForJob(second.id, { timeoutMs: 10_000 })
+    assert.equal(secondDone.status, 'done')
+    assert.equal(secondDone.stats.cacheHits, 0)
+    assert.equal(calls > callsBeforePoison, true)
+    assert.match(secondDone.blocks[0].translation, /https:\/\/example\.com\/docs/)
+
+    const healedCalls = calls
+    const third = await store.createDoc({ markdown, title: 'Healed' })
+    await store.startJob(third)
+    const thirdDone = await store.waitForJob(third.id, { timeoutMs: 10_000 })
+    assert.equal(thirdDone.status, 'done')
+    assert.equal(thirdDone.stats.requests, 0)
+    assert.equal(thirdDone.stats.cached, thirdDone.stats.translatable)
+    assert.equal(calls, healedCalls)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('keeps the glossary hash stable while a run is in flight', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-bilingual-glossary-run-'))
   try {

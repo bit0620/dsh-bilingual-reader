@@ -38,3 +38,43 @@ test('protects inline HTML tags', () => {
   assert.equal(restored.missing.length, 0)
   assert.match(restored.text, /<strong>bold<\/strong>/)
 })
+
+test('does not protect currency pairs, ranges or inequalities as math/HTML', () => {
+  for (const text of [
+    'The upgrade costs $5 and the support plan costs $9 per month.',
+    'Call $5-$9 for details.',
+    'If x < 5 and y > 3, retry the request.',
+  ]) {
+    const protection = protectInline(text)
+    assert.equal(protection.text, text)
+    assert.deepEqual(protection.values, [])
+    const restored = protection.restore(text)
+    assert.equal(restored.text, text)
+    assert.deepEqual(restored.missing, [])
+  }
+})
+
+test('protects real inline math without swallowing adjacent prose', () => {
+  const text = 'Use $E = mc^2$, $x_1 + y_1$ and $1 + 2 = 3$ before $5.'
+  const protection = protectInline(text)
+  assert.equal(protection.text.includes('$E = mc^2$'), false)
+  assert.equal(protection.text.includes('$x_1 + y_1$'), false)
+  assert.equal(protection.text.includes('$1 + 2 = 3$'), false)
+  assert.equal(protection.text.includes('$5.'), true)
+  const restored = protection.restore(protection.text)
+  assert.equal(restored.text, text)
+  assert.deepEqual(restored.missing, [])
+})
+
+test('autolinks and HTML with URLs round-trip without nested tokens', () => {
+  for (const text of [
+    'See <https://example.com/path> now.',
+    '<a href="https://example.com">docs</a> and <strong>bold</strong>',
+  ]) {
+    const protection = protectInline(text)
+    const restored = protection.restore(protection.text)
+    assert.equal(restored.missing.length, 0)
+    assert.equal(restored.text, text)
+    assert.equal(restored.text.includes('⟦'), false)
+  }
+})

@@ -40,12 +40,14 @@ export class Glossary {
     const cleanTarget = cleanTerm(target)
     if (cleanSource === '') throw new Error('术语 source 不能为空')
     if (cleanTarget === '') throw new Error('术语 target 不能为空')
-    if (this.terms.length >= this.limit) throw new Error(`术语表最多 ${this.limit} 条`)
     const existing = this.terms.find(term => term.source.toLowerCase() === cleanSource.toLowerCase())
     if (existing !== undefined) {
+      // Updating an existing term must keep working even when the glossary is
+      // already at its limit; only a new entry needs room.
       existing.target = cleanTarget
       existing.note = cleanTerm(note, 160)
     } else {
+      if (this.terms.length >= this.limit) throw new Error(`术语表最多 ${this.limit} 条`)
       this.terms.push({ source: cleanSource, target: cleanTarget, note: cleanTerm(note, 160) })
     }
     this.terms.sort((a, b) => a.source.localeCompare(b.source))

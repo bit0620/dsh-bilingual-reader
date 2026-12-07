@@ -74,9 +74,12 @@ export class BilingualStore {
     for (const entry of entries) {
       if (!entry.isDirectory()) continue
       const doc = await this.getDoc(entry.name)
-      if (doc !== null && doc.status === 'running') {
+      if (doc !== null && (doc.status === 'running' || doc.status === 'pending')) {
+        const wasRunning = doc.status === 'running'
         doc.status = 'interrupted'
-        doc.error = '进程重启，翻译已中断；可以在界面里重试'
+        doc.error = wasRunning
+          ? '进程重启，翻译已中断；可以在界面里重试'
+          : '任务未开始，进程重启后已中断；可以在界面里重试'
         await this.saveDoc(doc)
       }
     }
@@ -217,8 +220,17 @@ export class BilingualStore {
   }
 
   async deleteDoc(id) {
-    await fs.rm(this.docDir(id), { recursive: true, force: true })
+    const dir = this.docDir(id)
+    const job = this.jobs.get(id)
+    if (job !== undefined) {
+      // Stop the job before removing its directory. Otherwise an in-flight
+      // saveDoc can recreate the directory after deletion.
+      job.cancelled = true
+      job.controller.abort()
+      await job.promise.catch(() => {})
+    }
     this.jobs.delete(id)
+    await fs.rm(dir, { recursive: true, force: true })
   }
 
   /**
@@ -232,21 +244,34 @@ export class BilingualStore {
     if (doc.status === 'done') return doc
     if (this.jobs.has(doc.id)) return doc
 
-    const job = { startedAt: nowIso(), promise: null }
+    const job = {
+      startedAt: nowIso(),
+      cancelled: false,
+      controller: new AbortController(),
+      promise: null,
+    }
     job.promise = (async () => {
       try {
-        await this.translator.translateDoc(doc, {
-          onProgress: async current => {
-            await this.saveDoc(current)
-          },
-        })
-      } catch (error) {
-        doc.status = 'failed'
-        doc.error = error instanceof Error ? error.message : String(error)
+        try {
+          await this.translator.translateDoc(doc, {
+            signal: job.controller.signal,
+            onProgress: async current => {
+              if (!job.cancelled) await this.saveDoc(current)
+            },
+          })
+        } catch (error) {
+          if (!job.cancelled) {
+            doc.status = 'failed'
+            doc.error = error instanceof Error ? error.message : String(error)
+          }
+        }
+        if (!job.cancelled) {
+          this.translator.refreshStats(doc)
+          await this.saveDoc(doc)
+        }
+      } finally {
+        if (this.jobs.get(doc.id) === job) this.jobs.delete(doc.id)
       }
-      this.translator.refreshStats(doc)
-      await this.saveDoc(doc)
-      this.jobs.delete(doc.id)
     })().catch(() => {})
     this.jobs.set(doc.id, job)
     return doc
@@ -266,9 +291,17 @@ export class BilingualStore {
     return doc
   }
 
+  assertNoActiveJob(id) {
+    if (!this.jobs.has(id)) return
+    const error = new Error('文档正在翻译中，请等待当前任务结束')
+    error.status = 409
+    throw error
+  }
+
   async retryDoc(id) {
     const doc = await this.getDoc(id)
     if (doc === null) throw new Error('找不到文档')
+    this.assertNoActiveJob(id)
     for (const block of doc.blocks) {
       if (block.translatable && block.status !== 'done' && block.status !== 'cached') {
         block.status = 'pending'
@@ -287,6 +320,7 @@ export class BilingualStore {
   async retryBlock(id, blockId) {
     const doc = await this.getDoc(id)
     if (doc === null) throw new Error('找不到文档')
+    this.assertNoActiveJob(id)
     const block = doc.blocks.find(item => String(item.id) === String(blockId))
     if (block === undefined) throw new Error('找不到段落')
     if (!block.translatable) throw new Error('该段落不需要翻译')

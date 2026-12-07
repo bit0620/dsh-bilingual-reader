@@ -76,6 +76,9 @@ test('rejects invalid terms and the limit', async () => {
     glossary.add('a', '甲')
     glossary.add('b', '乙')
     assert.throws(() => glossary.add('c', '丙'), /最多/)
+    // A full glossary can still update an existing term.
+    glossary.add('A', '甲（新）')
+    assert.equal(glossary.list().find(term => term.source === 'a').target, '甲（新）')
     assert.throws(() => glossary.remove('missing'), /没有/)
   })
 })

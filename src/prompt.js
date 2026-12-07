@@ -1,4 +1,5 @@
 import { targetLanguageName } from './config.js'
+import { mentionsTerm } from './terms.js'
 import { sha256 } from './util.js'
 
 const MAX_GLOSSARY_TERMS = 40
@@ -11,9 +12,8 @@ export function glossaryHash(terms = []) {
 }
 
 export function selectGlossary(terms, text) {
-  const haystack = String(text ?? '').toLowerCase()
   return terms
-    .filter(term => term.source !== '' && haystack.includes(term.source.toLowerCase()))
+    .filter(term => mentionsTerm(text, term.source))
     .slice(0, MAX_GLOSSARY_TERMS)
 }
 
@@ -117,6 +117,12 @@ export function parseBatchResponse(raw, expectedCount) {
       if (plain !== '') return [plain]
     }
     throw new Error('模型返回不是可解析的译文 JSON')
+  }
+  // A batch must map one-to-one. Slicing extra entries or padding missing ones
+  // can silently pair a translation with the wrong block; fall back to
+  // per-block requests instead so the error is visible and recoverable.
+  if (expectedCount > 1 && values.length !== expectedCount) {
+    throw new Error(`模型返回了 ${values.length} 条译文，期望 ${expectedCount} 条`)
   }
   const result = values.slice(0, expectedCount)
   while (result.length < expectedCount) result.push(null)

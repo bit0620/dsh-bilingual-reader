@@ -283,7 +283,7 @@ async function handleApi(req, res, url, store) {
         const doc = await store.retryDoc(id)
         return writeJson(res, 200, { ok: true, doc: summarizeDoc(doc) })
       } catch (error) {
-        return writeError(res, 400, error instanceof Error ? error.message : String(error))
+        return writeError(res, error?.status ?? 400, error instanceof Error ? error.message : String(error))
       }
     }
     if (segments.length === 5 && method === 'POST' && segments[2] === 'blocks' && segments[4] === 'retry') {
@@ -293,7 +293,7 @@ async function handleApi(req, res, url, store) {
         const doc = await store.retryBlock(id, blockId)
         return writeJson(res, 200, { ok: true, doc: summarizeDoc(doc) })
       } catch (error) {
-        return writeError(res, 400, error instanceof Error ? error.message : String(error))
+        return writeError(res, error?.status ?? 400, error instanceof Error ? error.message : String(error))
       }
     }
     if (segments.length === 3 && method === 'GET' && segments[2] === 'export') {
