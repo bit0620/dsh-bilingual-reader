@@ -1,6 +1,6 @@
 {
   "name": "dsh-bilingual-reader",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "面向 DeepSeek Harness 的双语阅读工作台：网页/文档 → 结构保留的双语对照，术语表与翻译缓存。",
   "type": "module",
   "main": "./index.js",

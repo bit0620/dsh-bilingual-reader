@@ -19,7 +19,7 @@ jobs:
       - run: npm ci
       - name: Syntax check
         run: |
-          for file in index.js src/*.js scripts/*.mjs; do node --check "$file"; done
+          for file in index.js src/*.js scripts/*.mjs web/app.js; do node --check "$file"; done
       - run: npm run build:client
       - run: npm test
       - run: npm run verify

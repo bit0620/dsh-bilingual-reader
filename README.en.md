@@ -60,6 +60,8 @@ Paste a public article URL, choose the target language (Simplified Chinese, Trad
 - **Text size and position** — A− / A / A+ in the top bar; the setting is remembered, and each document reopens at your last scroll position. Opening the sidebar again resumes the last document; `?doc=<id>` opens a specific one, `?url=<link>` prefills a URL, and `start=1` begins translation.
 - **Glossary** — add terms such as `token → 令牌`; translations must use them, **Retry this block** bypasses the cache for a fresh attempt, and JSON import/export makes the glossary easy to back up or move.
 - **Export bilingual Markdown** — headings, lists, tables and code blocks are kept.
+- **Find and outline** — `/` or Ctrl/Cmd+F searches the original and translation with highlighted, counted hits; `t` opens an outline that jumps by heading and lists every paragraph that needs review.
+- **Keyboard** — `1`–`4` switch views, `j` / `k` move by paragraph, `g` / `G` jump to top / bottom, `?` shows help.
 - **Print** — reader layout with navigation, sidebar and action buttons hidden.
 - **Copy translations** — copy all translated blocks as Markdown for notes or chat.
 - **Retry failed blocks** — completed blocks are not translated again.
@@ -159,6 +161,7 @@ Product shape inspired by [Immersive Translate](https://github.com/immersive-tra
 
 ## Release notes
 
+- [v0.2.2](docs/release-v0.2.2.md): find-in-document, outline and review navigation, keyboard shortcuts, plus fixes for polling races, inherited scroll and deep-link syncing.
 - [v0.2.1](docs/release-v0.2.1.md): fixes for currency/inequality/nested protected fragments, misaligned batch translations, poisoned cache reuse, and retry/delete during a running job; 62 tests.
 - [v0.2.0](docs/release-v0.2.0.md): paste-text mode, reading-inbox handoff, translation quality warnings, text-size controls and a render cache.
 - [v0.1.1](docs/release-v0.1.1.md): inline bilingual view by default, incremental progress rendering, parallel batches, cache and write consistency fixes.

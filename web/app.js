@@ -41,6 +41,7 @@ const state = {
   glossary: [],
   inboxAvailable: false,
   restoreUntil: 0,
+  warningIndex: -1,
 }
 
 function applyFontScale(scale, persist = true) {
@@ -57,6 +58,7 @@ function applyFontScale(scale, persist = true) {
       // Preference persistence is optional.
     }
   }
+  syncScrollMode()
 }
 
 function stepFont(delta) {
@@ -69,6 +71,15 @@ const rendered = {
   docId: null,
   signatures: [],
 }
+
+let openGeneration = 0
+let pollGeneration = 0
+let findQuery = ''
+let findHits = []
+let findIndex = -1
+let findTimer = null
+let findRefreshTimer = null
+const MAX_FIND_HITS = 500
 
 const els = {
   form: $('#read-form'),
@@ -99,6 +110,23 @@ const els = {
   copyBtn: $('#copy-btn'),
   retry: $('#retry-btn'),
   delete: $('#delete-btn'),
+  findBtn: $('#find-btn'),
+  findBar: $('#find-bar'),
+  findInput: $('#find-input'),
+  findCount: $('#find-count'),
+  findPrev: $('#find-prev'),
+  findNext: $('#find-next'),
+  findClose: $('#find-close'),
+  tocBtn: $('#toc-btn'),
+  tocDialog: $('#toc-dialog'),
+  tocClose: $('#toc-close'),
+  tocHeadings: $('#toc-headings'),
+  tocWarnings: $('#toc-warnings'),
+  tocWarningCount: $('#toc-warning-count'),
+  warnBtn: $('#warn-btn'),
+  helpBtn: $('#help-btn'),
+  helpDialog: $('#help-dialog'),
+  helpClose: $('#help-close'),
   glossaryBtn: $('#glossary-btn'),
   glossaryCount: $('#glossary-count'),
   glossaryDialog: $('#glossary-dialog'),
@@ -224,25 +252,39 @@ async function loadDocs() {
   if (state.doc !== null) updateActiveDocItem(state.doc)
 }
 
+function stopPolling() {
+  // Increment first so a response that is already in flight is ignored.
+  pollGeneration += 1
+  if (state.poll !== null) {
+    clearInterval(state.poll)
+    state.poll = null
+  }
+}
+
 function startPolling() {
-  if (state.poll !== null) clearInterval(state.poll)
-  state.poll = null
+  stopPolling()
   if (state.doc === null) return
   if (!['pending', 'running'].includes(state.doc.status)) return
+  const generation = pollGeneration
+  const id = state.doc.id
+  let inFlight = false
   state.poll = setInterval(async () => {
-    if (state.doc === null) return
+    if (inFlight) return
+    if (generation !== pollGeneration || state.doc?.id !== id) return
+    inFlight = true
     try {
-      const data = await api(`/docs/${encodeURIComponent(state.doc.id)}`)
+      const data = await api(`/docs/${encodeURIComponent(id)}`)
+      if (generation !== pollGeneration || state.doc?.id !== id) return
       state.doc = data.doc
       updateDocView()
       if (!['pending', 'running'].includes(state.doc.status)) {
-        clearInterval(state.poll)
-        state.poll = null
+        stopPolling()
         await loadDocs()
       }
     } catch {
-      clearInterval(state.poll)
-      state.poll = null
+      if (generation === pollGeneration) stopPolling()
+    } finally {
+      inFlight = false
     }
   }, 900)
 }
@@ -279,6 +321,15 @@ function readerScrolls() {
   return els.reader.scrollHeight > els.reader.clientHeight + 1
 }
 
+/**
+ * In a plain page the window scrolls and the reader grows with its content.
+ * Leaving overflow:auto on the reader would make it a scroll container anyway,
+ * which stops the find bar's position:sticky from following the viewport.
+ */
+function syncScrollMode() {
+  document.body.classList.toggle('page-scroll', !readerScrolls())
+}
+
 function currentScrollTop() {
   if (readerScrolls()) return els.reader.scrollTop
   return window.scrollY || document.documentElement.scrollTop || 0
@@ -307,9 +358,16 @@ function restoreScroll(id) {
   try {
     value = Number(localStorage.getItem(positionKey(id)))
   } catch {
+    value = 0
+  }
+  if (!Number.isFinite(value) || value <= 0) {
+    // A new document must not inherit the previous document's scroll offset.
+    // Bump the token so a restore still pending from an earlier open cannot
+    // pull this document away from the top.
+    restoreToken += 1
+    setScrollTop(0)
     return
   }
-  if (!Number.isFinite(value) || value <= 0) return
   const token = ++restoreToken
   state.restoreUntil = Date.now() + 500
   const apply = () => {
@@ -322,14 +380,43 @@ function restoreScroll(id) {
   setTimeout(apply, 150)
 }
 
+function syncDocParam(id) {
+  try {
+    const url = new URL(location.href)
+    url.searchParams.set('doc', id)
+    url.searchParams.delete('url')
+    url.searchParams.delete('start')
+    history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+  } catch {
+    // Deep-link syncing is a convenience; hardened webviews may block it.
+  }
+}
+
+function clearDocParam() {
+  try {
+    const url = new URL(location.href)
+    url.searchParams.delete('doc')
+    history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+  } catch {
+    // Deep-link syncing is a convenience.
+  }
+}
+
 async function openDoc(id) {
+  const generation = ++openGeneration
   saveScroll()
+  stopPolling()
+  closeFind({ restoreFocus: false })
+  if (els.tocDialog.open) els.tocDialog.close()
   // While the new document renders, the browser can emit a scroll event at 0.
   // Hold position writes until the saved position has been restored.
   state.restoreUntil = Date.now() + 1000
   const data = await api(`/docs/${encodeURIComponent(id)}`)
+  if (generation !== openGeneration) return
   state.doc = data.doc
+  state.warningIndex = -1
   rememberDoc(id)
+  syncDocParam(id)
   renderDocs()
   renderDoc()
   restoreScroll(id)
@@ -385,6 +472,7 @@ function renderBlocksFull(doc) {
   els.blocks.innerHTML = doc.blocks.map(renderBlock).join('')
   rendered.docId = doc.id
   rendered.signatures = doc.blocks.map(blockSignature)
+  scheduleFindRefresh()
 }
 
 /**
@@ -397,6 +485,7 @@ function updateBlocks(doc) {
     return
   }
   const nodes = [...els.blocks.children]
+  let changed = false
   doc.blocks.forEach((block, index) => {
     const signature = blockSignature(block)
     if (signature === rendered.signatures[index]) return
@@ -404,7 +493,255 @@ function updateBlocks(doc) {
     if (node === undefined) return
     node.outerHTML = renderBlock(block)
     rendered.signatures[index] = signature
+    changed = true
   })
+  if (changed) scheduleFindRefresh()
+}
+
+function clearFindMarks() {
+  for (const mark of [...els.blocks.querySelectorAll('mark.find-hit')]) {
+    const parent = mark.parentNode
+    if (parent === null) continue
+    parent.replaceChild(document.createTextNode(mark.textContent ?? ''), mark)
+    parent.normalize()
+  }
+  findHits = []
+  findIndex = -1
+}
+
+function textNodesWithin(root) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const nodes = []
+  let node
+  while ((node = walker.nextNode()) !== null) {
+    if ((node.nodeValue ?? '') === '') continue
+    const parent = node.parentElement
+    if (parent === null) continue
+    if (parent.closest('script, style')) continue
+    // UI badges, retry buttons and placeholders are not article text.
+    if (parent.closest('.badge, .badge-action, .placeholder') !== null) continue
+    // Only match text that is visible in the current view.
+    if (state.view === 'original' && parent.closest('.trans') !== null) continue
+    if (state.view === 'translation' && parent.closest('.orig') !== null) continue
+    nodes.push(node)
+  }
+  return nodes
+}
+
+function highlightInNode(node, needle) {
+  const text = node.nodeValue ?? ''
+  const lower = text.toLowerCase()
+  const target = needle.toLowerCase()
+  let index = lower.indexOf(target)
+  if (index === -1) return []
+  const parent = node.parentNode
+  if (parent === null) return []
+  const fragment = document.createDocumentFragment()
+  const marks = []
+  let from = 0
+  while (index !== -1 && findHits.length + marks.length < MAX_FIND_HITS) {
+    if (index > from) fragment.append(text.slice(from, index))
+    const mark = document.createElement('mark')
+    mark.className = 'find-hit'
+    mark.textContent = text.slice(index, index + target.length)
+    fragment.append(mark)
+    marks.push(mark)
+    from = index + target.length
+    index = lower.indexOf(target, from)
+  }
+  if (from < text.length) fragment.append(text.slice(from))
+  parent.replaceChild(fragment, node)
+  return marks
+}
+
+function updateFindCount() {
+  if (findQuery === '') {
+    els.findCount.textContent = ''
+    return
+  }
+  if (findHits.length === 0) {
+    els.findCount.textContent = '无匹配'
+    return
+  }
+  const capped = findHits.length >= MAX_FIND_HITS ? '+' : ''
+  els.findCount.textContent = `${findIndex + 1}/${findHits.length}${capped}`
+}
+
+function findHitsDetached() {
+  return findHits.length > 0 && findHits.some(mark => !mark.isConnected)
+}
+
+function scrollBehavior() {
+  try {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+  } catch {
+    return 'smooth'
+  }
+}
+
+function setFindCurrent(index, { scroll = true } = {}) {
+  if (findHits.length === 0) {
+    findIndex = -1
+    updateFindCount()
+    return
+  }
+  findIndex = ((index % findHits.length) + findHits.length) % findHits.length
+  findHits.forEach((mark, current) => mark.classList.toggle('find-current', current === findIndex))
+  updateFindCount()
+  if (scroll) findHits[findIndex].scrollIntoView({ block: 'center', behavior: scrollBehavior() })
+}
+
+function runFind(rawQuery, { preserve = false, scroll = true } = {}) {
+  const previous = preserve ? findIndex : -1
+  const needle = String(rawQuery ?? '').trim()
+  findQuery = needle
+  clearFindMarks()
+  if (needle === '') {
+    updateFindCount()
+    return
+  }
+  for (const node of textNodesWithin(els.blocks)) {
+    if (findHits.length >= MAX_FIND_HITS) break
+    findHits.push(...highlightInNode(node, needle))
+  }
+  if (findHits.length === 0) {
+    updateFindCount()
+    return
+  }
+  const next = previous >= 0 ? Math.min(previous, findHits.length - 1) : 0
+  setFindCurrent(next, { scroll })
+}
+
+function scheduleFindRefresh() {
+  if (els.findBar.hidden || findQuery === '') return
+  clearTimeout(findRefreshTimer)
+  findRefreshTimer = setTimeout(() => {
+    if (els.findBar.hidden || findQuery === '') return
+    runFind(findQuery, { preserve: true, scroll: false })
+  }, 80)
+}
+
+function openFind() {
+  if (state.doc === null) return
+  els.findBar.hidden = false
+  els.findBtn.setAttribute('aria-expanded', 'true')
+  els.findInput.focus()
+  els.findInput.select()
+  if (els.findInput.value.trim() !== '') runFind(els.findInput.value, { preserve: false })
+}
+
+function closeFind({ restoreFocus = true } = {}) {
+  clearTimeout(findTimer)
+  clearTimeout(findRefreshTimer)
+  clearFindMarks()
+  findQuery = ''
+  els.findBar.hidden = true
+  els.findCount.textContent = ''
+  els.findBtn.setAttribute('aria-expanded', 'false')
+  if (restoreFocus) els.findBtn.focus()
+}
+
+function moveFind(delta) {
+  if (findQuery === '') return
+  if (findHitsDetached()) {
+    // A poll refreshed blocks and removed the marked nodes; rebuild before
+    // moving so Enter never "jumps" on detached elements.
+    runFind(findQuery, { preserve: true, scroll: false })
+  }
+  if (findHits.length === 0) return
+  setFindCurrent(findIndex + delta)
+}
+
+function blockLabel(block) {
+  const holder = document.createElement('div')
+  holder.innerHTML = block.originalHtml
+  const text = (holder.textContent ?? '').replace(/\s+/g, ' ').trim()
+  return text || String(block.original ?? '').replace(/^#{1,6}\s+/, '').trim()
+}
+
+function blockSnippet(block, max = 90) {
+  const holder = document.createElement('div')
+  holder.innerHTML = block.translationHtml || block.originalHtml
+  const text = (holder.textContent ?? '').replace(/\s+/g, ' ').trim()
+  return text.length > max ? `${text.slice(0, max)}…` : text
+}
+
+function scrollToBlock(id, { highlight = true } = {}) {
+  const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+    ? CSS.escape(String(id))
+    : String(id)
+  const node = els.blocks.querySelector(`[data-block-id="${escaped}"]`)
+  if (node === null) return
+  node.scrollIntoView({ block: 'start', behavior: scrollBehavior() })
+  if (!highlight) return
+  node.classList.add('toc-target')
+  setTimeout(() => node.classList.remove('toc-target'), 1400)
+}
+
+function renderToc() {
+  if (state.doc === null) return
+  const headings = state.doc.blocks.filter(block => block.type === 'heading')
+  if (headings.length === 0) {
+    els.tocHeadings.innerHTML = '<p class="sidebar-empty">本文没有标题。</p>'
+  } else {
+    els.tocHeadings.innerHTML = headings.map((block, index) => {
+      const level = Math.min(6, Math.max(1, (/^(#{1,6})\s+/.exec(block.original)?.[1].length ?? 2)))
+      return `<button type="button" class="toc-item level-${level}" data-toc-block="${escapeAttr(block.id)}"><span class="toc-index">${index + 1}</span><span>${escapeHtml(blockLabel(block))}</span></button>`
+    }).join('')
+  }
+  const warnings = state.doc.blocks.filter(block => block.warning)
+  els.tocWarningCount.textContent = String(warnings.length)
+  if (warnings.length === 0) {
+    els.tocWarnings.innerHTML = '<p class="sidebar-empty">没有待复核段落。</p>'
+  } else {
+    els.tocWarnings.innerHTML = warnings.map(block => `
+      <button type="button" class="toc-item toc-warning" data-toc-block="${escapeAttr(block.id)}">
+        <span class="badge warn">${escapeHtml(warningLabel(block.warning))}</span>
+        <span class="toc-warning-text">${escapeHtml(blockSnippet(block))}</span>
+      </button>
+    `).join('')
+  }
+}
+
+function openToc() {
+  if (state.doc === null) return
+  renderToc()
+  els.tocBtn.setAttribute('aria-expanded', 'true')
+  els.tocDialog.showModal()
+}
+
+function jumpToNextWarning() {
+  if (state.doc === null) return
+  const warnings = state.doc.blocks.filter(block => block.warning)
+  if (warnings.length === 0) return
+  state.warningIndex = (state.warningIndex + 1) % warnings.length
+  const block = warnings[state.warningIndex]
+  scrollToBlock(block.id)
+  showNotice(`待复核 ${state.warningIndex + 1}/${warnings.length}：${warningLabel(block.warning)}`)
+}
+
+function scrollAdjacentBlock(direction) {
+  const nodes = [...els.blocks.children]
+  if (nodes.length === 0) return
+  // When the reader itself scrolls, its visible top sits below the viewport
+  // top (under the topbar and composer), so compare against its own edge.
+  const top = readerScrolls() ? els.reader.getBoundingClientRect().top : 0
+  let index = nodes.findIndex(node => node.getBoundingClientRect().bottom > top + 8)
+  if (index === -1) index = nodes.length - 1
+  const target = direction > 0
+    ? Math.min(nodes.length - 1, index + 1)
+    : Math.max(0, index - 1)
+  // Step instantly: a smooth scroll still in flight would make the next press
+  // read the old position and target the same block again.
+  nodes[target].scrollIntoView({ block: 'start', behavior: 'auto' })
+}
+
+function isEditableTarget(target) {
+  return target instanceof Element && target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]') !== null
+}
+
+function anyDialogOpen() {
+  return [els.glossaryDialog, els.tocDialog, els.helpDialog].some(dialog => dialog.open)
 }
 
 function updateActiveDocItem(doc) {
@@ -447,6 +784,9 @@ function renderDocChrome() {
     : `${statusLabel(doc.status)} · ${Math.round((doc.progress ?? 0) * 100)}%`
   els.status.classList.toggle('error', ['failed', 'partial', 'interrupted'].includes(doc.status))
   els.retry.hidden = !(failed > 0 || ['failed', 'partial', 'interrupted'].includes(doc.status))
+  const warningCount = doc.blocks.filter(block => block.warning).length
+  els.warnBtn.hidden = warningCount === 0
+  els.warnBtn.textContent = `待复核 ${warningCount}`
   els.exportLink.href = `${API}/docs/${encodeURIComponent(doc.id)}/export`
   els.exportLink.setAttribute('download', `${doc.id}.bilingual.md`)
   const canSaveToInbox = state.inboxAvailable && typeof doc.url === 'string' && doc.url.trim() !== ''
@@ -471,13 +811,21 @@ async function detectReadingInbox() {
 }
 
 function renderDoc() {
-  if (!renderDocChrome()) return
+  if (!renderDocChrome()) {
+    syncScrollMode()
+    return
+  }
   renderBlocksFull(state.doc)
+  syncScrollMode()
 }
 
 function updateDocView() {
-  if (!renderDocChrome()) return
+  if (!renderDocChrome()) {
+    syncScrollMode()
+    return
+  }
   updateBlocks(state.doc)
+  syncScrollMode()
 }
 
 function setView(view) {
@@ -494,16 +842,21 @@ function setView(view) {
   } catch {
     // Preference persistence is optional.
   }
+  syncScrollMode()
+  scheduleFindRefresh()
 }
 
 async function startDoc(path, body, progressNotice) {
   setBusy(true)
   showNotice(progressNotice)
+  const generation = openGeneration
   try {
     const data = await api(path, { method: 'POST', body })
     showNotice('已开始翻译，完成后会自动刷新。')
     await loadDocs()
-    await openDoc(data.doc.id)
+    // Do not yank the reader back if the user opened another document while
+    // the request was in flight; the new document is still in the sidebar.
+    if (generation === openGeneration) await openDoc(data.doc.id)
     return true
   } catch (error) {
     showNotice(error instanceof Error ? error.message : String(error), true)
@@ -524,9 +877,11 @@ async function startText(text) {
 
 async function retryDoc() {
   if (state.doc === null) return
+  const id = state.doc.id
+  const generation = openGeneration
   try {
-    await api(`/docs/${encodeURIComponent(state.doc.id)}/retry`, { method: 'POST' })
-    await openDoc(state.doc.id)
+    await api(`/docs/${encodeURIComponent(id)}/retry`, { method: 'POST' })
+    if (generation === openGeneration) await openDoc(id)
     showNotice('已重新开始翻译失败段落。')
   } catch (error) {
     showNotice(error instanceof Error ? error.message : String(error), true)
@@ -536,9 +891,10 @@ async function retryDoc() {
 async function retryBlock(blockId) {
   if (state.doc === null) return
   const id = state.doc.id
+  const generation = openGeneration
   try {
     await api(`/docs/${encodeURIComponent(id)}/blocks/${encodeURIComponent(blockId)}/retry`, { method: 'POST' })
-    await openDoc(id)
+    if (generation === openGeneration) await openDoc(id)
     showNotice('已重试该段。')
   } catch (error) {
     showNotice(error instanceof Error ? error.message : String(error), true)
@@ -548,8 +904,8 @@ async function retryBlock(blockId) {
 async function deleteDoc() {
   if (state.doc === null) return
   if (!window.confirm(`删除《${state.doc.title}》？`)) return
+  const id = state.doc.id
   try {
-    const id = state.doc.id
     await api(`/docs/${encodeURIComponent(id)}`, { method: 'DELETE' })
     try {
       localStorage.removeItem(positionKey(id))
@@ -557,6 +913,18 @@ async function deleteDoc() {
       // Position memory is optional.
     }
     forgetDoc(id)
+    if (state.doc?.id !== id) {
+      // The user moved to another document while the delete was in flight;
+      // leave that document and its polling alone.
+      await loadDocs()
+      showNotice('已删除。')
+      return
+    }
+    stopPolling()
+    closeFind({ restoreFocus: false })
+    if (els.tocDialog.open) els.tocDialog.close()
+    state.warningIndex = -1
+    clearDocParam()
     state.doc = null
     renderDoc()
     await loadDocs()
@@ -627,10 +995,13 @@ async function init() {
     }
   } else {
     const lastDoc = storedLastDoc()
-    if (lastDoc !== null && state.docs.some(doc => doc.id === lastDoc)) {
-      await openDoc(lastDoc).catch(() => forgetDoc(lastDoc))
-    } else if (lastDoc !== null) {
-      forgetDoc(lastDoc)
+    if (lastDoc !== null) {
+      // The document may be older than the visible 30-item list, so try it
+      // instead of forgetting the pointer just because it was not listed.
+      await openDoc(lastDoc).catch(error => {
+        const message = error instanceof Error ? error.message : String(error)
+        if (/找不到|404/.test(message)) forgetDoc(lastDoc)
+      })
     }
   }
   const requestedUrl = params.get('url')
@@ -715,6 +1086,109 @@ els.copyBtn.addEventListener('click', async () => {
 els.fontSmaller.addEventListener('click', () => stepFont(-1))
 els.fontReset.addEventListener('click', () => applyFontScale(100))
 els.fontLarger.addEventListener('click', () => stepFont(1))
+
+els.findBtn.addEventListener('click', () => openFind())
+els.findClose.addEventListener('click', () => closeFind())
+els.findPrev.addEventListener('click', () => moveFind(-1))
+els.findNext.addEventListener('click', () => moveFind(1))
+els.findInput.addEventListener('input', () => {
+  clearTimeout(findTimer)
+  findTimer = setTimeout(() => runFind(els.findInput.value, { preserve: false }), 120)
+})
+els.findInput.addEventListener('keydown', event => {
+  // Enter also confirms an IME composition; do not treat that as "next hit".
+  if (event.isComposing) return
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    moveFind(event.shiftKey ? -1 : 1)
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    closeFind()
+  }
+})
+
+els.tocBtn.addEventListener('click', () => openToc())
+els.tocClose.addEventListener('click', () => els.tocDialog.close())
+els.tocDialog.addEventListener('close', () => els.tocBtn.setAttribute('aria-expanded', 'false'))
+els.tocDialog.addEventListener('click', event => {
+  if (event.target === els.tocDialog) {
+    els.tocDialog.close()
+    return
+  }
+  const button = event.target.closest?.('[data-toc-block]')
+  if (button === null || button === undefined) return
+  els.tocDialog.close()
+  scrollToBlock(button.dataset.tocBlock)
+})
+els.warnBtn.addEventListener('click', () => jumpToNextWarning())
+
+els.helpBtn.addEventListener('click', () => els.helpDialog.showModal())
+els.helpClose.addEventListener('click', () => els.helpDialog.close())
+els.helpDialog.addEventListener('click', event => {
+  if (event.target === els.helpDialog) els.helpDialog.close()
+})
+
+document.addEventListener('keydown', event => {
+  const key = event.key
+  if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === 'f' && state.doc !== null) {
+    if (anyDialogOpen()) return
+    event.preventDefault()
+    openFind()
+    return
+  }
+  if (event.ctrlKey || event.metaKey || event.altKey) return
+  if (key === 'Escape') {
+    // Close the topmost surface first; browsers also handle Escape for native
+    // dialogs, so closing here is idempotent.
+    if (anyDialogOpen()) {
+      for (const dialog of [els.helpDialog, els.tocDialog, els.glossaryDialog]) {
+        if (dialog.open) {
+          dialog.close()
+          break
+        }
+      }
+      return
+    }
+    if (!els.findBar.hidden) {
+      event.preventDefault()
+      closeFind()
+    }
+    return
+  }
+  if (state.doc === null || isEditableTarget(event.target) || anyDialogOpen()) return
+  if (key === '/') {
+    event.preventDefault()
+    openFind()
+  } else if (key === '?') {
+    event.preventDefault()
+    els.helpDialog.showModal()
+  } else if (key === 't' || key === 'T') {
+    event.preventDefault()
+    openToc()
+  } else if (key === '1') {
+    setView('inline')
+  } else if (key === '2') {
+    setView('bilingual')
+  } else if (key === '3') {
+    setView('original')
+  } else if (key === '4') {
+    setView('translation')
+  } else if (key === 'j') {
+    event.preventDefault()
+    scrollAdjacentBlock(1)
+  } else if (key === 'k') {
+    event.preventDefault()
+    scrollAdjacentBlock(-1)
+  } else if (key === 'g') {
+    event.preventDefault()
+    els.reader.scrollTop = 0
+    window.scrollTo(0, 0)
+  } else if (key === 'G') {
+    event.preventDefault()
+    els.reader.scrollTop = els.reader.scrollHeight
+    window.scrollTo(0, document.body.scrollHeight)
+  }
+})
 
 els.glossaryBtn.addEventListener('click', () => void openGlossary())
 els.glossaryClose.addEventListener('click', () => els.glossaryDialog.close())

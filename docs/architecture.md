@@ -28,11 +28,13 @@ URL ──fetchHtml──> HTML ──Readability + Turndown──> Markdown
 | `src/extract.js` | Readability 正文抽取、Turndown Markdown、`renderMarkdown` 安全渲染 |
 | `src/segment.js` | Markdown 块切分；代码块 / 分隔线 / 纯图片不翻译 |
 | `src/protect.js` | 行内代码、LaTeX、链接 URL、裸 URL、HTML 标签的占位保护与恢复 |
-| `src/prompt.js` | 批次切分、术语筛选、提示词、容错 JSON 解析 |
+| `src/terms.js` | 术语匹配：拉丁术语按词边界，CJK 术语按子串 |
+| `src/prompt.js` | 批次切分、术语筛选、提示词、容错 JSON 解析（批量条数必须一致） |
 | `src/translator.js` | 缓存优先、批量请求（默认 2 批并行）、单段回退、标题前缀修复、进度统计 |
-| `src/store.js` | 文档目录、任务状态、恢复中断、导出、术语表与缓存实例 |
+| `src/store.js` | 文档目录、任务状态与取消、恢复中断、导出、术语表与缓存实例 |
 | `src/routes.js` | 回环限定的 HTTP API 与静态页面 |
 | `src/client.js` | DSH 侧栏入口 + iframe 主面板 |
+| `web/app.js` | 阅读界面：视图切换、增量渲染、文内查找、目录、快捷键、滚动记忆 |
 
 ## 存储
 
@@ -47,9 +49,11 @@ URL ──fetchHtml──> HTML ──Readability + Turndown──> Markdown
 
 ## 一致性与失败处理
 
-- 翻译任务在内存中运行；进程重启后 `recover()` 把 `running` 标记为 `interrupted`，用户可以重试。
+- 翻译任务在内存中运行并持有 `AbortController`；进程重启后 `recover()` 把 `running` 和未开始的 `pending` 标记为 `interrupted`，用户可以重试。
+- 运行中调用重试接口返回 409；删除运行中的文档会先中止任务再删目录，避免在途写入把文档复活。
 - 一个批次失败会拆成单段重试；单段仍失败只标记该段，不影响其他段落。
-- 模型丢失保护 token 时先重试单段；仍丢失则保留译文并给该段加 `warning`，不会静默删掉链接或代码。
+- 模型丢失保护 token 时先重试单段；仍丢失则保留译文并给该段加 `warning`，不会静默删掉链接或代码。这类降级译文不写缓存，缓存命中时也会校验保护片段并剔除坏条目。
+- 批量返回条数与段落数不一致时判失败并逐段重试，避免译文错位。
 - 所有写文件使用唯一临时文件 + rename，避免半截 JSON；同一 store 的文档写入串行化，并行批次不会用旧快照覆盖新快照。
 - HTTP 轮询返回的块 HTML 按内容哈希缓存，未变化段落不会重复执行 marked + sanitize-html；缓存有上限并在超限时清空。
 

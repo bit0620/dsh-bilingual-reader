@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>双语阅读 · DSH</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./style.css?v=0.2.1">
+  <link rel="stylesheet" href="./style.css?v=0.2.2">
 </head>
 <body>
   <div id="app">
@@ -23,6 +23,7 @@
           <button type="button" id="font-reset" class="icon-button" aria-label="恢复默认字号" title="恢复默认字号">A</button>
           <button type="button" id="font-larger" class="icon-button" aria-label="增大字号" title="增大字号">A+</button>
         </div>
+        <button type="button" id="help-btn" class="icon-button" aria-label="快捷键帮助" title="快捷键帮助（?）">?</button>
         <button type="button" id="glossary-btn" class="button ghost">术语表 <span id="glossary-count">0</span></button>
       </div>
     </header>
@@ -76,6 +77,9 @@
                 <button type="button" data-view="original">原文</button>
                 <button type="button" data-view="translation">译文</button>
               </div>
+              <button type="button" id="find-btn" class="button" aria-controls="find-bar" aria-expanded="false" title="在原文和译文中查找（/）">查找</button>
+              <button type="button" id="toc-btn" class="button" aria-haspopup="dialog" aria-expanded="false" title="文章目录（t）">目录</button>
+              <button type="button" id="warn-btn" class="button warn-button" hidden>待复核 0</button>
               <button type="button" id="print-btn" class="button">打印</button>
               <button type="button" id="copy-btn" class="button" title="复制全部译文（Markdown）">复制译文</button>
               <a id="export-link" class="button" href="#" download>导出双语 Markdown</a>
@@ -86,14 +90,21 @@
           </div>
           <div class="progress" id="progress-wrap" role="progressbar" aria-label="翻译进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="progress-bar"></div></div>
           <p class="doc-status" id="doc-status"></p>
+          <div id="find-bar" class="find-bar" role="search" hidden>
+            <input id="find-input" type="search" placeholder="在原文和译文中查找" aria-label="在文档中查找" autocomplete="off">
+            <span id="find-count" class="find-count" role="status" aria-live="polite"></span>
+            <button type="button" id="find-prev" class="icon-button" aria-label="上一个匹配" title="上一个匹配">↑</button>
+            <button type="button" id="find-next" class="icon-button" aria-label="下一个匹配" title="下一个匹配">↓</button>
+            <button type="button" id="find-close" class="icon-button" aria-label="关闭查找" title="关闭查找">×</button>
+          </div>
           <article id="blocks" class="blocks view-inline"></article>
         </div>
       </section>
     </main>
 
-    <dialog id="glossary-dialog" class="dialog">
+    <dialog id="glossary-dialog" class="dialog" aria-labelledby="glossary-title">
       <div class="dialog-head">
-        <h2>术语表</h2>
+        <h2 id="glossary-title">术语表</h2>
         <button type="button" id="glossary-close" class="icon-button" aria-label="关闭">×</button>
       </div>
       <p class="dialog-hint">翻译时会强制使用这些译法。示例：token → 令牌。</p>
@@ -111,7 +122,38 @@
       </form>
       <p class="notice" id="glossary-notice" role="status" hidden></p>
     </dialog>
+
+    <dialog id="toc-dialog" class="dialog toc-dialog" aria-labelledby="toc-title">
+      <div class="dialog-head">
+        <h2 id="toc-title">目录</h2>
+        <button type="button" id="toc-close" class="icon-button" aria-label="关闭">×</button>
+      </div>
+      <section class="toc-section" aria-labelledby="toc-headings-title">
+        <h3 id="toc-headings-title">标题</h3>
+        <div id="toc-headings" class="toc-headings"></div>
+      </section>
+      <section class="toc-section" aria-labelledby="toc-warnings-title">
+        <h3 id="toc-warnings-title">待复核 <span id="toc-warning-count" class="toc-count">0</span></h3>
+        <div id="toc-warnings" class="toc-warnings"></div>
+      </section>
+    </dialog>
+
+    <dialog id="help-dialog" class="dialog" aria-labelledby="help-title">
+      <div class="dialog-head">
+        <h2 id="help-title">快捷键</h2>
+        <button type="button" id="help-close" class="icon-button" aria-label="关闭">×</button>
+      </div>
+      <dl class="shortcut-list">
+        <div><dt><kbd>/</kbd> 或 <kbd>Ctrl</kbd>+<kbd>F</kbd></dt><dd>在原文和译文中查找</dd></div>
+        <div><dt><kbd>t</kbd></dt><dd>打开目录与待复核段落</dd></div>
+        <div><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>上下 / 对照 / 原文 / 译文</dd></div>
+        <div><dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>下一段 / 上一段</dd></div>
+        <div><dt><kbd>g</kbd> / <kbd>G</kbd></dt><dd>回到顶部 / 跳到底部</dd></div>
+        <div><dt><kbd>Esc</kbd></dt><dd>关闭查找或对话框</dd></div>
+        <div><dt><kbd>?</kbd></dt><dd>显示这份帮助</dd></div>
+      </dl>
+    </dialog>
   </div>
-  <script src="./app.js?v=0.2.1"></script>
+  <script src="./app.js?v=0.2.2"></script>
 </body>
 </html>
