@@ -141,7 +141,7 @@ dsh plugin --profile web add file:C:/path/to/dsh-bilingual-reader
 
 ```sh
 npm install
-npm test          # 47 项单测：切分、保护、提示词、缓存、术语表、质量检查、安全、store/translator、HTTP 路由
+npm test          # 62 项单测：切分、保护、提示词、缓存、术语表与术语匹配、质量检查、安全、store/translator、任务生命周期、HTTP 路由
 npm run verify    # 本地 HTTP fixture → 抓取 → 翻译 → 导出 → 缓存
 npm run dev       # 带示范模型的本地 UI：http://127.0.0.1:4183/dsh-bilingual-reader/
 ```
@@ -160,6 +160,7 @@ npm run dev       # 带示范模型的本地 UI：http://127.0.0.1:4183/dsh-bili
 
 ## 版本说明
 
+- [v0.2.1](docs/release-v0.2.1.md)：修复金额/不等式/嵌套保护片段、批量译文错位、坏缓存复用与运行中重试/删除，62 项测试。
 - [v0.2.0](docs/release-v0.2.0.md)：粘贴文本、阅读箱集成、翻译质量提示、阅读字号与渲染缓存。
 - [v0.1.1](docs/release-v0.1.1.md)：默认“上下对照”视图，逐段渐进更新，批量并行翻译，缓存与并发写入修正。
 - [v0.1.0](docs/release-v0.1.0.md)：首个版本，网页/文档双语阅读、术语表、缓存、导出与 Agent 工具。

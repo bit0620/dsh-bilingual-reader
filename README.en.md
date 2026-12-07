@@ -140,7 +140,7 @@ The command returns a document id immediately; translation continues in the back
 
 ```sh
 npm install
-npm test          # 47 tests: segmentation, protection, prompts, cache, glossary, quality checks, security, store/translator, HTTP routes
+npm test          # 62 tests: segmentation, protection, prompts, cache, glossary and term matching, quality checks, security, store/translator, job lifecycle, HTTP routes
 npm run verify    # local HTTP fixture → fetch → translate → export → cache
 npm run dev       # local UI with a demo model: http://127.0.0.1:4183/dsh-bilingual-reader/
 ```
@@ -159,6 +159,7 @@ Product shape inspired by [Immersive Translate](https://github.com/immersive-tra
 
 ## Release notes
 
+- [v0.2.1](docs/release-v0.2.1.md): fixes for currency/inequality/nested protected fragments, misaligned batch translations, poisoned cache reuse, and retry/delete during a running job; 62 tests.
 - [v0.2.0](docs/release-v0.2.0.md): paste-text mode, reading-inbox handoff, translation quality warnings, text-size controls and a render cache.
 - [v0.1.1](docs/release-v0.1.1.md): inline bilingual view by default, incremental progress rendering, parallel batches, cache and write consistency fixes.
 - [v0.1.0](docs/release-v0.1.0.md): first release — web/document bilingual reading, glossary, cache, export and agent tools.
