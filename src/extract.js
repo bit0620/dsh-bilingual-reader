@@ -34,6 +34,9 @@ function absoluteUrl(value, baseUrl) {
   const raw = String(value ?? '').trim()
   if (raw === '') return ''
   if (raw.startsWith('#')) return raw
+  // DOCX HTML carries absolute URLs and has no page to resolve against; an
+  // empty base must not throw every link away.
+  if (String(baseUrl ?? '').trim() === '') return raw
   try {
     return new URL(raw, baseUrl).toString()
   } catch {

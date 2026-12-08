@@ -26,12 +26,20 @@ function statusLabel(status) {
   }[status] ?? status
 }
 
+function sourceLine(doc) {
+  if (doc.url) return `url: ${doc.url}`
+  const filename = String(doc.meta?.filename ?? '').trim()
+  const source = doc.meta?.source ?? ''
+  if (filename !== '') return `来源：本地文件 ${filename}`
+  return source === 'paste' ? '来源：粘贴文本' : '来源：本地文本'
+}
+
 function docSummary(doc) {
   const stats = doc.stats ?? {}
   const lines = [
     `《${doc.title}》`,
     `id: ${doc.id}`,
-    doc.url ? `url: ${doc.url}` : '来源：本地文本',
+    sourceLine(doc),
     `目标语言：${targetLanguageName(doc.targetLang)}`,
     `状态：${statusLabel(doc.status)}（${Math.round((doc.progress ?? 0) * 100)}%）`,
     `段落：${stats.done ?? 0}/${stats.translatable ?? 0}，缓存命中 ${stats.cached ?? 0}，失败 ${stats.failed ?? 0}，请求 ${stats.requests ?? 0}`,

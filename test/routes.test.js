@@ -61,10 +61,10 @@ function request(port, path, options = {}) {
   })
 }
 
-async function withServer(fn) {
+async function withServer(fn, env = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-bilingual-routes-'))
   const store = new BilingualStore(
-    loadConfig({ DSH_BILINGUAL_READER_DIR: dir }),
+    loadConfig({ DSH_BILINGUAL_READER_DIR: dir, ...env }),
     { complete },
   )
   await store.ready()
@@ -295,6 +295,66 @@ test('import rejects a missing filename and an unsupported extension', async () 
     })
     assert.equal(badKind.status, 400)
     assert.match(badKind.body.error, /只支持/)
+  })
+})
+
+test('import distinguishes client errors, oversize bodies and converter failures', async () => {
+  await withServer(async ({ port }) => {
+    // A multipart or JSON envelope is not the file's bytes; importing it would
+    // translate the envelope as if it were text.
+    const multipart = await request(port, `${PREFIX}/api/import?filename=notes.md`, {
+      method: 'POST',
+      headers: { 'content-type': 'multipart/form-data; boundary=x' },
+      raw: Buffer.from('--x\r\nContent-Disposition: form-data; name="file"\r\n\r\nhi\r\n--x--\r\n'),
+    })
+    assert.equal(multipart.status, 415)
+    assert.match(multipart.body.error, /原始字节/)
+
+    const json = await request(port, `${PREFIX}/api/import?filename=notes.md`, {
+      method: 'POST',
+      body: { filename: 'notes.md' },
+    })
+    assert.equal(json.status, 415)
+
+    // pdf.js throwing on corrupt bytes is a server-side failure, not a bad
+    // request: it must not masquerade as a 400.
+    const broken = await request(port, `${PREFIX}/api/import?filename=broken.pdf`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/pdf' },
+      raw: Buffer.from('not a pdf at all'),
+    })
+    assert.equal(broken.status, 500)
+  }, { DSH_BILINGUAL_MAX_UPLOAD_BYTES: '1024' })
+
+  // The upload cap answers 413 so a client can tell "send a smaller file" from
+  // "this request is malformed".
+  await withServer(async ({ port }) => {
+    const big = await request(port, `${PREFIX}/api/import?filename=notes.md`, {
+      method: 'POST',
+      headers: { 'content-type': 'text/markdown' },
+      raw: Buffer.alloc(2048, 0x61),
+    })
+    assert.equal(big.status, 413)
+    assert.match(big.body.error, /MB 上限|文件超过/)
+  }, { DSH_BILINGUAL_MAX_UPLOAD_BYTES: '1024' })
+})
+
+test('a malformed JSON body is a 400, not a 500', async () => {
+  await withServer(async ({ port }) => {
+    const broken = await request(port, `${PREFIX}/api/translate-plain`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      raw: Buffer.from('{"text":'),
+    })
+    assert.equal(broken.status, 400)
+    assert.match(broken.body.error, /合法 JSON/)
+
+    const readText = await request(port, `${PREFIX}/api/read-text`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      raw: Buffer.from('nope'),
+    })
+    assert.equal(readText.status, 400)
   })
 })
 

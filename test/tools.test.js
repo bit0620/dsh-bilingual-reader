@@ -83,6 +83,8 @@ test('translate_document reads a DOCX fixture and keeps its title', async () => 
     const result = await tools.get('bilingual_translate_document').execute({ path: file }, {})
     assert.match(result.text, /Document title/)
     assert.match(result.text, /状态：已完成/)
+    // Uploaded files are not "local text": say which file was imported.
+    assert.match(result.text, /来源：本地文件 sample\.docx/)
   })
 })
 

@@ -226,12 +226,15 @@ export class Translator {
         const protection = protectInline(block.original)
         const hit = this.cache.get(key, translation => protection.values.every(value => translation.includes(value)))
         if (hit !== null) {
-          block.translation = hit
+          // Repair on the way out as well as on the way in: a selection
+          // translation of the same text shares this cache key.
+          const text = ensureHeadingPrefix(block.original, hit).trim()
+          block.translation = text
           block.status = 'cached'
           block.error = ''
           block.warning = translationWarnings({
             original: block.original,
-            translation: hit,
+            translation: text,
             glossary: selectGlossary(glossaryTerms, block.original),
           }).join('；')
           doc.stats.cacheHits += 1
@@ -416,7 +419,13 @@ export class Translator {
     const key = this.cache.key(value, targetLang, this.glossary.hash())
     const hit = this.cache.get(key, translation => protection.values.every(fragment => translation.includes(fragment)))
     if (hit !== null) {
-      return { text: hit, cached: true, usage: undefined, warnings: [], glossary: terms.length }
+      return {
+        text: ensureHeadingPrefix(value, hit).trim(),
+        cached: true,
+        usage: undefined,
+        warnings: [],
+        glossary: terms.length,
+      }
     }
     const prompt = buildBatchPrompt({
       blocks: [{ text: protection.text }],
@@ -435,11 +444,14 @@ export class Translator {
     if (restored.text.trim() === '') throw new Error('模型返回了空译文')
     // A dropped placeholder means a link, code span or formula vanished; do
     // not cache it, because the same selection would silently stay broken.
-    const warnings = translationWarnings({ original: value, translation: restored.text, glossary: terms })
+    // The cache key is shared with document blocks, which need the heading
+    // prefix kept; repair before storing so one path cannot poison the other.
+    const repaired = ensureHeadingPrefix(value, restored.text).trim()
+    const warnings = translationWarnings({ original: value, translation: repaired, glossary: terms })
     if (restored.missing.length > 0) warnings.push(`模型丢失了保护片段：${restored.missing.length}`)
-    else this.cache.set(key, restored.text.trim())
+    else this.cache.set(key, repaired)
     return {
-      text: restored.text.trim(),
+      text: repaired,
       cached: false,
       usage: result.usage,
       warnings,

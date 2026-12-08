@@ -68,6 +68,14 @@ function writeError(res, status, message) {
   writeJson(res, status, { ok: false, error: message })
 }
 
+/** A body-read failure that knows its own HTTP status (400 vs 413). */
+class HttpError extends Error {
+  constructor(statusCode, message) {
+    super(message)
+    this.statusCode = statusCode
+  }
+}
+
 /**
  * Read a raw upload body. The filename travels in the query string because a
  * multipart parser is a dependency the plugin does not otherwise need; the
@@ -78,10 +86,10 @@ async function readBinaryBody(req, maxBytes) {
   let size = 0
   for await (const chunk of req) {
     size += chunk.length
-    if (size > maxBytes) throw new Error(`文件超过 ${Math.round(maxBytes / 1024 / 1024)} MB 上限`)
+    if (size > maxBytes) throw new HttpError(413, `文件超过 ${Math.round(maxBytes / 1024 / 1024)} MB 上限`)
     chunks.push(chunk)
   }
-  if (chunks.length === 0) throw new Error('请求体为空')
+  if (chunks.length === 0) throw new HttpError(400, '请求体为空')
   return Buffer.concat(chunks)
 }
 
@@ -90,7 +98,7 @@ async function readJsonBody(req, maxBytes = 1024 * 1024) {
   let size = 0
   for await (const chunk of req) {
     size += chunk.length
-    if (size > maxBytes) throw new Error('请求体过大')
+    if (size > maxBytes) throw new HttpError(413, '请求体过大')
     chunks.push(chunk)
   }
   if (chunks.length === 0) return {}
@@ -98,7 +106,7 @@ async function readJsonBody(req, maxBytes = 1024 * 1024) {
     const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
     return parsed !== null && typeof parsed === 'object' ? parsed : {}
   } catch {
-    throw new Error('请求体不是合法 JSON')
+    throw new HttpError(400, '请求体不是合法 JSON')
   }
 }
 
@@ -253,6 +261,12 @@ async function handleApi(req, res, url, store) {
     if (method !== 'POST') return writeError(res, 405, 'method not allowed')
     const filename = (url.searchParams.get('filename') ?? '').trim()
     if (filename === '') return writeError(res, 400, '缺少 filename')
+    // The body must be the file's raw bytes. A multipart or JSON envelope
+    // would otherwise be imported literally and then translated as garbage.
+    const contentType = String(req.headers['content-type'] ?? '').toLowerCase()
+    if (contentType.startsWith('multipart/form-data') || contentType.startsWith('application/json')) {
+      return writeError(res, 415, '请以原始字节上传文件（不要使用 multipart/form-data 或 JSON 包装）')
+    }
     try {
       const data = await readBinaryBody(req, store.config.maxUploadBytes)
       const doc = await store.createDocFromFile({ filename, data }, {
@@ -261,7 +275,11 @@ async function handleApi(req, res, url, store) {
       await store.startJob(doc)
       return writeJson(res, 200, { ok: true, doc: summarizeDoc(doc) })
     } catch (error) {
-      return writeError(res, 400, error instanceof Error ? error.message : String(error))
+      // Rejections from the importer carry 400; anything else (pdf.js or
+      // mammoth throwing) is an internal failure and must not look like a
+      // client mistake.
+      const status = Number(error?.statusCode) >= 400 ? Number(error.statusCode) : 500
+      return writeError(res, status, error instanceof Error ? error.message : String(error))
     }
   }
 
@@ -442,7 +460,8 @@ export function createRoutes({ store, webDir }) {
           await handleApi(req, res, url, store)
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
-          writeError(res, 500, message)
+          const status = Number(error?.statusCode) >= 400 ? Number(error.statusCode) : 500
+          writeError(res, status, message)
         }
         return
       }

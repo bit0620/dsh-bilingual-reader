@@ -49,6 +49,8 @@ function joinUrl(baseUrl, path) {
 function createOpenAICompletion(config) {
   const engine = config.engine
   return async (prompt, options = {}) => {
+    // A job cancelled before it reached this call must not spend a request.
+    if (options.signal?.aborted === true) throw new Error('模型调用已取消')
     const controller = new AbortController()
     const timer = setTimeout(() => { controller.abort() }, config.modelTimeoutMs ?? MODEL_TIMEOUT_MS)
     const onAbort = () => { controller.abort() }

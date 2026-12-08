@@ -11,10 +11,24 @@
  * PDF should not pay for the pdf.js bundle at startup.
  */
 import { extname } from 'node:path'
+import iconv from 'iconv-lite'
 import { createTurndown } from './extract.js'
 
 const PDF_EXTENSIONS = new Set(['.pdf'])
 const DOCX_EXTENSIONS = new Set(['.docx'])
+
+/**
+ * A rejected upload: unsupported type, binary noise, empty text layer. These
+ * are the caller's problem, so routes answer 400; an unexpected throw from
+ * pdf.js or mammoth stays a plain Error and surfaces as 500.
+ */
+export class ImportError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'ImportError'
+    this.statusCode = 400
+  }
+}
 
 export function documentKind(filename) {
   const extension = extname(String(filename ?? '')).toLowerCase()
@@ -22,6 +36,25 @@ export function documentKind(filename) {
   if (DOCX_EXTENSIONS.has(extension)) return 'docx'
   if (extension === '.md' || extension === '.markdown' || extension === '.txt') return 'text'
   return null
+}
+
+/**
+ * Decode a text upload. Notepad on Chinese Windows still writes UTF-8 with a
+ * BOM, UTF-16, or GBK, so honour a BOM and fall back to GB18030 (a superset of
+ * GBK) when strict UTF-8 decoding fails.
+ */
+function decodeText(data) {
+  const buffer = Buffer.from(data)
+  if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
+    return buffer.subarray(3).toString('utf8')
+  }
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) return iconv.decode(buffer.subarray(2), 'utf16le')
+  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) return iconv.decode(buffer.subarray(2), 'utf16be')
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+  } catch {
+    return iconv.decode(buffer, 'gb18030')
+  }
 }
 
 function cleanLine(value) {
@@ -65,24 +98,35 @@ function pdfPageToMarkdown(lines, pageNumber) {
 export async function pdfToMarkdown(data) {
   const { extractText, getDocumentProxy, getMeta } = await import('unpdf')
   const pdf = await getDocumentProxy(new Uint8Array(data))
-  const { text, totalPages } = await extractText(pdf, { mergePages: false })
-  const pages = Array.isArray(text) ? text : [String(text ?? '')]
-  const sections = pages
-    .map((pageText, index) => pdfPageToMarkdown(String(pageText ?? '').split(/\r?\n/), index + 1))
-    .filter(section => section !== '')
-  if (sections.length === 0) throw new Error('这个 PDF 没有可提取的文字（可能是扫描件）')
-  let title = ''
+  // getDocumentProxy returns a caller-owned proxy: unpdf only destroys proxies
+  // it opens itself, so release the pdf.js document explicitly or every import
+  // keeps a worker alive.
   try {
-    const meta = await getMeta(pdf)
-    title = cleanLine(meta?.info?.Title ?? '')
-  } catch {
-    title = ''
-  }
-  return {
-    markdown: sections.join('\n\n'),
-    title,
-    pages: totalPages,
-    meta: { source: 'pdf', pages: totalPages, scanned: false },
+    const { text, totalPages } = await extractText(pdf, { mergePages: false })
+    const pages = Array.isArray(text) ? text : [String(text ?? '')]
+    const sections = pages
+      .map((pageText, index) => pdfPageToMarkdown(String(pageText ?? '').split(/\r?\n/), index + 1))
+      .filter(section => section !== '')
+    if (sections.length === 0) throw new ImportError('这个 PDF 没有可提取的文字（可能是扫描件）')
+    let title = ''
+    try {
+      const meta = await getMeta(pdf)
+      title = cleanLine(meta?.info?.Title ?? '')
+    } catch {
+      title = ''
+    }
+    return {
+      markdown: sections.join('\n\n'),
+      title,
+      pages: totalPages,
+      meta: { source: 'pdf', pages: totalPages, scanned: false },
+    }
+  } finally {
+    try {
+      await pdf.loadingTask?.destroy?.()
+    } catch {
+      // Already torn down; nothing left to release.
+    }
   }
 }
 
@@ -94,7 +138,7 @@ export async function docxToMarkdown(data) {
   const mammoth = (await import('mammoth')).default ?? (await import('mammoth'))
   const { value: html, messages } = await mammoth.convertToHtml({ buffer: Buffer.from(data) })
   const markdown = await htmlToMarkdown(html)
-  if (markdown.trim() === '') throw new Error('这个 DOCX 没有可提取的文字')
+  if (markdown.trim() === '') throw new ImportError('这个 DOCX 没有可提取的文字')
   return {
     markdown,
     title: '',
@@ -121,7 +165,7 @@ function htmlToMarkdown(html) {
 export async function importDocument({ filename, data }) {
   const kind = documentKind(filename)
   if (kind === null) {
-    throw new Error('只支持 PDF、DOCX、Markdown 和纯文本文件')
+    throw new ImportError('只支持 PDF、DOCX、Markdown 和纯文本文件')
   }
   if (kind === 'pdf') {
     const result = await pdfToMarkdown(data)
@@ -131,10 +175,10 @@ export async function importDocument({ filename, data }) {
     const result = await docxToMarkdown(data)
     return { ...result, title: result.title || filename.replace(/\.docx$/i, '') }
   }
-  const text = Buffer.from(data).toString('utf8')
+  const text = decodeText(data)
   // A binary file renamed to .txt decodes to replacement characters and NULs;
   // translating that would burn tokens on noise, so reject it up front.
-  if (text.includes('\u0000')) throw new Error('这个文件看起来不是文本（包含二进制内容）')
+  if (text.includes('\u0000')) throw new ImportError('这个文件看起来不是文本（包含二进制内容）')
   const firstLine = text.split(/\r?\n/).map(line => line.replace(/^#{1,6}\s+/, '').trim()).find(Boolean) ?? ''
   return {
     markdown: text,
