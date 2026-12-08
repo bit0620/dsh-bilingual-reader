@@ -291,8 +291,16 @@ async function handleApi(req, res, url, store) {
     if (typeof body.text !== 'string' || body.text.trim() === '') {
       return writeError(res, 400, '缺少 text')
     }
+    // The client aborts this request when the reply is cleared. Propagate the
+    // disconnect so the outbound model call is cancelled instead of running
+    // to completion and billing tokens nobody will see. Listen on the
+    // response: the request stream's 'close' fires as soon as its body is
+    // read, which would abort every request.
+    const controller = new AbortController()
+    const onClose = () => { if (!res.writableEnded) controller.abort() }
+    res.on('close', onClose)
     try {
-      const result = await store.translatePlain(body.text, { targetLang: body.targetLang })
+      const result = await store.translatePlain(body.text, { targetLang: body.targetLang, signal: controller.signal })
       return writeJson(res, 200, {
         ok: true,
         text: result.text,
@@ -302,7 +310,11 @@ async function handleApi(req, res, url, store) {
         tokens: result.usage ?? null,
       })
     } catch (error) {
+      // A disconnected client has nothing to receive; do not try to answer.
+      if (controller.signal.aborted) return
       return writeError(res, 400, error instanceof Error ? error.message : String(error))
+    } finally {
+      res.off('close', onClose)
     }
   }
 

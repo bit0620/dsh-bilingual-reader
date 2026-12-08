@@ -163,7 +163,7 @@ The command returns a document id immediately; translation continues in the back
 
 ```sh
 npm install
-npm test          # 78 tests: segmentation, protection, prompts, cache, glossary and term matching, quality checks, security, store/translator, job lifecycle, HTTP routes, PDF/DOCX import, agent tools
+npm test          # 92 tests: segmentation, reply chunking, protection, prompts, cache, glossary and term matching, quality checks, security, store/translator, job lifecycle, HTTP routes, PDF/DOCX import, agent tools
 npm run verify    # local HTTP fixture → fetch → translate → export → cache; also selection translation, PDF/DOCX import and token accounting
 npm run dev       # local UI with a demo model: http://127.0.0.1:4183/dsh-bilingual-reader/
 ```

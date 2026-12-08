@@ -55,3 +55,11 @@ test('rejects unsupported and unreadable uploads', async () => {
     pdfToMarkdown(Buffer.from('%PDF-1.4 broken', 'latin1')),
   )
 })
+
+test('imports a DOCX table as GFM even without a header-row flag', async () => {
+  const result = await importDocument({ filename: 'table.docx', data: await fixture('table.docx') })
+  assert.equal(result.meta.source, 'docx')
+  assert.match(result.markdown, /^\| Region \| Revenue \|$/m)
+  assert.match(result.markdown, /^\| --- \| --- \|$/m)
+  assert.match(result.markdown, /^\| North \| 42 \|$/m)
+})

@@ -262,6 +262,52 @@ test('translate-plain returns one string, then serves it from cache', async () =
   })
 })
 
+test('cancels a translate-plain call when the client disconnects', async () => {
+  // The request stream's 'close' fires as soon as its body is read, so a
+  // listener on req would abort every translation. Only a client that hangs
+  // up before the answer arrives may abort the outbound model call.
+  let aborted = false
+  let markStarted
+  const started = new Promise(resolve => { markStarted = resolve })
+  const fakeStore = {
+    ready: async () => {},
+    translatePlain: (_text, { signal }) => new Promise((_resolve, reject) => {
+      markStarted()
+      signal.addEventListener('abort', () => {
+        aborted = true
+        reject(new Error('aborted'))
+      })
+    }),
+  }
+  const [route] = createRoutes({ store: fakeStore, webDir: join(process.cwd(), 'web') })
+  const server = createServer((req, res) => {
+    Promise.resolve(route.handler(req, res)).catch(() => {})
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const port = server.address().port
+    const request = httpRequest({
+      host: '127.0.0.1',
+      port,
+      path: `${PREFIX}/api/translate-plain`,
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+    })
+    request.on('error', () => {})
+    request.end(JSON.stringify({ text: 'Hello world.' }))
+    await started
+    // A completed request must not have aborted: the store is still waiting.
+    assert.equal(aborted, false)
+    request.destroy()
+    for (let tick = 0; tick < 200 && !aborted; tick += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(aborted, true)
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
 test('import accepts a raw PDF body and keeps page anchors', async () => {
   await withServer(async ({ store, port }) => {
     const bytes = await readFile(new URL('./fixtures/sample.pdf', import.meta.url))

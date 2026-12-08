@@ -81,6 +81,9 @@ function createOpenAICompletion(config) {
       const data = await response.json()
       const text = data?.choices?.[0]?.message?.content
       if (typeof text !== 'string' || text.trim() === '') throw new Error('模型没有返回内容')
+      // Same rule as the DSH stream: a length-limited answer is incomplete and
+      // must not be parsed or cached as a translation.
+      if (data?.choices?.[0]?.finish_reason === 'length') throw new Error('模型输出被截断（达到 max_tokens 上限）')
       return {
         text: text.trim(),
         provider: 'openai-compatible',

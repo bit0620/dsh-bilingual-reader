@@ -21,8 +21,8 @@ v0.3.0 brings bilingual reading from the sidebar into the conversation: translat
 
 ## 验证 / Verification
 
-- 78 项单测、`npm run verify`、`npm pack --dry-run` 通过。
-- 新增 `test/import.test.js`（PDF 页锚点、DOCX 标题与加粗、纯文本标题、拒绝 PPTX 与损坏 PDF）、`test/tools.test.js`（工具注册、Markdown/DOCX 翻译、相对路径、拒绝不存在与不支持的文件）、路由测试中的 `translate-plain` 缓存、`import` 原始字节上传与错误状态码（415 / 413 / 500）、`health/stats` token 断言。
+- 92 项单测、`npm run verify`、`npm pack --dry-run` 通过。
+- 新增 `test/import.test.js`（PDF 页锚点、DOCX 标题与加粗、纯文本标题、拒绝 PPTX 与损坏 PDF）、`test/tools.test.js`（工具注册、Markdown/DOCX 翻译、相对路径、拒绝不存在与不支持的文件）、`test/chunk.test.js`（回复分块：短回复不切、按行打包、代码块整体成块、围栏只认同字符且不短于开栏的收栏、超长代码块单独发送、超长单行切断）、路由测试中的 `translate-plain` 缓存与客户端断开取消、`import` 原始字节上传与错误状态码（415 / 413 / 500）、`health/stats` token 断言。
 - 浏览器冒烟（`npm run dev`）：上传 1 页 PDF 得到 `PDF · 2/2 段 · token 91`，页锚点渲染为「第 1 页」；上传 DOCX 得到 3 段与标题；同一段文本第二次粘贴时 `缓存 2 · 请求 0`；用量面板显示引擎、调用次数、输入/输出/合计 token 与命中率。
 
 ## 兼容性 / Compatibility

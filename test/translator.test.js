@@ -272,3 +272,48 @@ test('keeps the glossary hash stable while a run is in flight', async () => {
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('a plain selection keeps fenced code intact and is cached repaired', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-bilingual-plain-fence-'))
+  try {
+    let calls = 0
+    const complete = async user => {
+      calls += 1
+      const payload = JSON.parse(user)
+      // A real model translates the prose but must leave the ⟦n⟧ token alone.
+      return {
+        text: JSON.stringify({
+          translations: payload.blocks.map(text => `【译】${text}`),
+        }),
+      }
+    }
+    const store = new BilingualStore(loadConfig({ DSH_BILINGUAL_READER_DIR: dir }), { complete })
+    await store.ready()
+
+    const source = 'Run this:\n\n```js\nconst value = translate(input) // returns\n```\n\nDone.'
+    const first = await store.translatePlain(source)
+    assert.equal(calls, 1)
+    assert.match(first.text, /```js\nconst value = translate\(input\) \/\/ returns\n```/)
+
+    const second = await store.translatePlain(source)
+    assert.equal(second.cached, true)
+    assert.equal(second.text, first.text)
+    assert.equal(calls, 1)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a malformed single-block answer fails the block instead of caching it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-bilingual-plain-malformed-'))
+  try {
+    const store = new BilingualStore(loadConfig({ DSH_BILINGUAL_READER_DIR: dir }), {
+      complete: async () => ({ text: '{"translations":["这是被截断的译' }),
+    })
+    await store.ready()
+    await assert.rejects(store.translatePlain('Hello world.'), /JSON/)
+    assert.equal(store.stats().cache.size, 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

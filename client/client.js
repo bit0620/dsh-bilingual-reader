@@ -30,18 +30,83 @@ var client_exports = {};
 __export(client_exports, {
   apply: () => apply,
   inject: () => inject,
-  name: () => name,
-  splitReply: () => splitReply
+  name: () => name
 });
 module.exports = __toCommonJS(client_exports);
 var import_react = require("react");
+
+// src/chunk.js
+var MAX_REPLY_CHARS = 2e4;
+var CHUNK_CHARS = 3500;
+var FENCE_OPEN = /^\s*(`{3,}|~{3,})/;
+var FENCE_CLOSE = /^\s*(`{3,}|~{3,})\s*$/;
+function closesFence(line, marker) {
+  const close = FENCE_CLOSE.exec(line);
+  return close !== null && close[1][0] === marker[0] && close[1].length >= marker.length;
+}
+function splitReply(text) {
+  const value = String(text ?? "").trim();
+  if (value === "") return [];
+  const units = [];
+  let fence = null;
+  let block = [];
+  const flushBlock = () => {
+    if (block.length > 0) units.push({ text: block.join("\n"), fence: true });
+    block = [];
+  };
+  for (const line of value.split("\n")) {
+    if (fence === null) {
+      const open = FENCE_OPEN.exec(line);
+      if (open !== null) {
+        fence = open[1];
+        block.push(line);
+        continue;
+      }
+      units.push({ text: line, fence: false });
+      continue;
+    }
+    block.push(line);
+    if (closesFence(line, fence)) {
+      flushBlock();
+      fence = null;
+    }
+  }
+  flushBlock();
+  const chunks = [];
+  let current = "";
+  const push = () => {
+    if (current !== "") chunks.push(current);
+    current = "";
+  };
+  for (const unit of units) {
+    if (unit.fence && unit.text.length > CHUNK_CHARS) {
+      push();
+      chunks.push(unit.text);
+      continue;
+    }
+    let line = unit.text;
+    while (line.length > CHUNK_CHARS) {
+      push();
+      chunks.push(line.slice(0, CHUNK_CHARS));
+      line = line.slice(CHUNK_CHARS);
+    }
+    if (current === "") current = line;
+    else if (current.length + 1 + line.length > CHUNK_CHARS) {
+      push();
+      current = line;
+    } else current = `${current}
+${line}`;
+  }
+  push();
+  return chunks;
+}
+
+// src/client.js
 var name = "dsh-bilingual-reader-client";
 var inject = ["slots", "uiConversation"];
 var ID = "dsh-bilingual-reader";
 var LABEL = "\u53CC\u8BED\u9605\u8BFB";
 var API = "/dsh-bilingual-reader/api";
-var MAX_REPLY_CHARS = 2e4;
-var CHUNK_CHARS = 3500;
 var CARD = {
   display: "flex",
   flexDirection: "column",
@@ -98,42 +163,16 @@ var ACTION_BUTTON = {
 function errorText(error) {
   return error instanceof Error ? error.message : String(error);
 }
-async function requestTranslation(text) {
+async function requestTranslation(text, signal) {
   const response = await fetch(`${API}/translate-plain`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text })
+    body: JSON.stringify({ text }),
+    ...signal === void 0 ? {} : { signal }
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok || data.ok === false) throw new Error(data.error || `HTTP ${response.status}`);
   return data;
-}
-function splitReply(text) {
-  const value = String(text ?? "").trim();
-  if (value === "") return [];
-  if (value.length <= CHUNK_CHARS) return [value];
-  const chunks = [];
-  let current = "";
-  const push = () => {
-    if (current !== "") chunks.push(current);
-    current = "";
-  };
-  for (const rawLine of value.split("\n")) {
-    let line = rawLine;
-    while (line.length > CHUNK_CHARS) {
-      push();
-      chunks.push(line.slice(0, CHUNK_CHARS));
-      line = line.slice(CHUNK_CHARS);
-    }
-    if (current === "") current = line;
-    else if (current.length + 1 + line.length > CHUNK_CHARS) {
-      push();
-      current = line;
-    } else current = `${current}
-${line}`;
-  }
-  push();
-  return chunks;
 }
 var snapshotIndexes = /* @__PURE__ */ new WeakMap();
 function indexFor(snapshot) {
@@ -171,6 +210,8 @@ var SessionTranslations = class {
     this.view = { selection: null, replies: /* @__PURE__ */ new Map() };
     this.listeners = /* @__PURE__ */ new Set();
     this.selectionController = null;
+    this.replyRuns = /* @__PURE__ */ new Map();
+    this.replyControllers = /* @__PURE__ */ new Map();
   }
   publish(next) {
     this.view = next;
@@ -184,6 +225,9 @@ var SessionTranslations = class {
   }
   dispose() {
     this.selectionController?.abort();
+    for (const controller of this.replyControllers.values()) controller.abort();
+    this.replyControllers.clear();
+    this.replyRuns.clear();
     this.listeners.clear();
   }
   setSelection(selection) {
@@ -237,6 +281,12 @@ var SessionTranslations = class {
       this.setReply(messageId, { status: "error", text: "", error: "\u8FD9\u6761\u56DE\u590D\u6CA1\u6709\u53EF\u7FFB\u8BD1\u7684\u6B63\u6587", visible: true, truncated: false, glossary: 0 });
       return;
     }
+    this.replyControllers.get(messageId)?.abort();
+    const run = (this.replyRuns.get(messageId) ?? 0) + 1;
+    this.replyRuns.set(messageId, run);
+    const controller = new AbortController();
+    this.replyControllers.set(messageId, controller);
+    const live = () => this.replyRuns.get(messageId) === run;
     this.setReply(messageId, { status: "loading", text: "", error: "", visible: true, truncated: false, glossary: 0 });
     try {
       const truncated = source.length > MAX_REPLY_CHARS;
@@ -244,12 +294,12 @@ var SessionTranslations = class {
       const parts = [];
       let glossary = 0;
       for (const chunk of chunks) {
-        if (this.view.replies.get(messageId) === void 0) return;
-        const data = await requestTranslation(chunk);
+        if (!live()) return;
+        const data = await requestTranslation(chunk, controller.signal);
         parts.push(data.text);
         glossary = Math.max(glossary, Number(data.glossaryTerms) || 0);
       }
-      if (this.view.replies.get(messageId) === void 0) return;
+      if (!live()) return;
       this.setReply(messageId, {
         status: "done",
         text: parts.join("\n\n"),
@@ -259,8 +309,10 @@ var SessionTranslations = class {
         glossary
       });
     } catch (error) {
-      if (this.view.replies.get(messageId) === void 0) return;
+      if (!live() || controller.signal.aborted) return;
       this.setReply(messageId, { status: "error", text: "", error: errorText(error), visible: true, truncated: false, glossary: 0 });
+    } finally {
+      if (this.replyControllers.get(messageId) === controller) this.replyControllers.delete(messageId);
     }
   }
   setReplyVisible(messageId, visible) {
@@ -269,6 +321,8 @@ var SessionTranslations = class {
     this.setReply(messageId, { ...entry, visible });
   }
   removeReply(messageId) {
+    this.replyControllers.get(messageId)?.abort();
+    this.replyControllers.delete(messageId);
     this.setReply(messageId, null);
   }
 };
@@ -378,19 +432,20 @@ function ReplyTranslateAction({ messageId, useChat, useTranslations, startReply,
   const text = useChat((snapshot) => assistantSource(snapshot, messageId));
   const entry = useTranslations((view) => view.replies.get(messageId));
   const loading = entry?.status === "loading";
+  const failed = entry?.status === "error";
   const visible = entry !== void 0 && entry.visible === true;
-  const label = loading ? "\u8BD1\u2026" : visible ? "\u539F\u6587" : "\u8BD1";
-  const title = loading ? "\u6B63\u5728\u7FFB\u8BD1\u8FD9\u6761\u56DE\u590D" : visible ? "\u6536\u8D77\u8BD1\u6587" : "\u7FFB\u8BD1\u8FD9\u6761\u56DE\u590D";
+  const label = loading ? "\u8BD1\u2026" : failed ? "\u91CD\u8BD5" : visible ? "\u539F\u6587" : "\u8BD1";
+  const title = loading ? "\u6B63\u5728\u7FFB\u8BD1\u8FD9\u6761\u56DE\u590D" : failed ? "\u7FFB\u8BD1\u5931\u8D25\uFF0C\u70B9\u51FB\u91CD\u8BD5" : visible ? "\u6536\u8D77\u8BD1\u6587" : "\u7FFB\u8BD1\u8FD9\u6761\u56DE\u590D";
   return (0, import_react.createElement)("button", {
     type: "button",
-    style: { ...ACTION_BUTTON, ...visible ? { color: "var(--dsw-alias-state-business-primary, #4c6ef5)" } : {} },
+    style: { ...ACTION_BUTTON, ...visible || failed ? { color: "var(--dsw-alias-state-business-primary, #4c6ef5)" } : {} },
     "aria-label": title,
     title,
     "aria-pressed": visible,
     disabled: loading || String(text ?? "").trim() === "",
     onClick: () => {
       if (loading) return;
-      if (entry === void 0) startReply(messageId, text);
+      if (entry === void 0 || failed) startReply(messageId, text);
       else setReplyVisible(messageId, !visible);
     }
   }, label);
@@ -477,6 +532,29 @@ function apply(ctx) {
     for (const store of stores.values()) store.dispose();
     stores.clear();
   }, "dsh-bilingual-reader: per-session translations");
+  const sessions = typeof ctx.get === "function" ? ctx.get("sessions", false) : void 0;
+  const sessionList = sessions?.list;
+  if (sessionList !== void 0 && typeof sessionList.subscribe === "function") {
+    ctx.effect(() => {
+      const seen = /* @__PURE__ */ new Set();
+      const prune = () => {
+        const snapshot = sessionList.getSnapshot();
+        if (snapshot?.phase !== "ready") return;
+        const live = /* @__PURE__ */ new Set([...snapshot.ids ?? [], ...Object.keys(snapshot.byId ?? {})]);
+        for (const [id, store] of stores) {
+          if (live.has(id)) {
+            seen.add(id);
+            continue;
+          }
+          if (!seen.has(id)) continue;
+          store.dispose();
+          stores.delete(id);
+        }
+      };
+      prune();
+      return sessionList.subscribe(prune);
+    }, "dsh-bilingual-reader: evict closed sessions");
+  }
   slots.inject("sidebar.panellist", () => slots.register({
     name: "sidebar.panellist",
     id: ID,

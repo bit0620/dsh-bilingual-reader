@@ -85,6 +85,9 @@ test('translate_document reads a DOCX fixture and keeps its title', async () => 
     assert.match(result.text, /状态：已完成/)
     // Uploaded files are not "local text": say which file was imported.
     assert.match(result.text, /来源：本地文件 sample\.docx/)
+    // The DOCX carries no metadata title, so the summary must fall back to the
+    // filename stem — not the "Document title" heading or the full filename.
+    assert.match(result.text, /^《sample》$/m)
   })
 })
 

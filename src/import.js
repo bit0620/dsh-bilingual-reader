@@ -12,6 +12,7 @@
  */
 import { extname } from 'node:path'
 import iconv from 'iconv-lite'
+import { parseHTML } from 'linkedom'
 import { createTurndown } from './extract.js'
 
 const PDF_EXTENSIONS = new Set(['.pdf'])
@@ -150,12 +151,43 @@ export async function docxToMarkdown(data) {
 }
 
 /**
+ * turndown-plugin-gfm only recognizes a table whose first row is a header
+ * (<th>/<thead>), and Word marks a row as a header only when the author ticked
+ * "Repeat as header row". Without this, an ordinary table stays raw HTML and
+ * is translated as one paragraph of placeholders. Normalize cells to inline
+ * content and promote the first row so every table becomes GFM.
+ */
+function normalizeDocxTables(html) {
+  const { document } = parseHTML(`<html><body>${String(html ?? '')}</body></html>`)
+  for (const table of document.querySelectorAll('table')) {
+    for (const cell of table.querySelectorAll('td, th')) {
+      const paragraphs = [...cell.children].filter(element => element.tagName === 'P')
+      if (paragraphs.length > 0) cell.innerHTML = paragraphs.map(p => p.innerHTML).join('<br>')
+    }
+    if (table.querySelector('th') !== null) continue
+    const firstRow = table.querySelector('tr')
+    if (firstRow === null) continue
+    const head = document.createElement('thead')
+    const row = document.createElement('tr')
+    for (const cell of [...firstRow.children]) {
+      const th = document.createElement('th')
+      th.innerHTML = cell.innerHTML
+      row.appendChild(th)
+    }
+    head.appendChild(row)
+    table.insertBefore(head, table.firstChild)
+    firstRow.remove()
+  }
+  return document.body.innerHTML
+}
+
+/**
  * Convert mammoth's HTML through the same Turndown configuration the web
  * reader uses, so DOCX tables and lists come out as GFM.
  */
 function htmlToMarkdown(html) {
   const turndown = createTurndown('')
-  return turndown.turndown(String(html ?? '')).trim()
+  return turndown.turndown(normalizeDocxTables(html)).trim()
 }
 
 /**

@@ -113,8 +113,16 @@ export function parseBatchResponse(raw, expectedCount) {
   }
   if (values === null) {
     if (expectedCount === 1) {
-      const plain = String(raw ?? '').trim().replace(/^```[a-z]*\s*/i, '').replace(/\s*```$/, '')
-      if (plain !== '') return [plain]
+      // A single translation may legitimately come back under another key;
+      // unwrap its value rather than caching the JSON envelope.
+      if (parsed !== null && typeof parsed === 'object' && typeof parsed.translation === 'string' && parsed.translation.trim() !== '') {
+        return [parsed.translation]
+      }
+      // Only bare prose may be used verbatim. JSON-shaped output that failed
+      // to parse is truncated or garbled; returning it would display and
+      // cache the raw envelope.
+      const plain = String(raw ?? '').trim().replace(/^```[a-z]*\s*/i, '').replace(/\s*```$/, '').trim()
+      if (plain !== '' && !/^[[{]/.test(plain)) return [plain]
     }
     throw new Error('模型返回不是可解析的译文 JSON')
   }

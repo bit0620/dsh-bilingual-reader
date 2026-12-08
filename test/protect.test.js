@@ -78,3 +78,27 @@ test('autolinks and HTML with URLs round-trip without nested tokens', () => {
     assert.equal(restored.text.includes('⟦'), false)
   }
 })
+
+test('protects a whole fenced block as one token', () => {
+  const text = 'Before.\n\n```js\nconst value = translate(input) // returns\n```\n\nAfter.'
+  const protection = protectInline(text)
+  assert.equal(protection.text, 'Before.\n\n⟦0⟧\n\nAfter.')
+  assert.equal(protection.values.length, 1)
+  const restored = protection.restore(protection.text)
+  assert.deepEqual(restored.missing, [])
+  assert.equal(restored.text, text)
+})
+
+test('protects an unclosed fence through the end of the text', () => {
+  const text = 'Here:\n\n```js\nconst value = 1'
+  const protection = protectInline(text)
+  assert.equal(protection.text, 'Here:\n\n⟦0⟧')
+  assert.equal(protection.restore(protection.text).text, text)
+})
+
+test('accepts a closing fence longer than the opening one', () => {
+  const text = 'Before.\n\n```js\nconst a = 1\n````\n\nAfter.'
+  const protection = protectInline(text)
+  assert.equal(protection.text, 'Before.\n\n⟦0⟧\n\nAfter.')
+  assert.equal(protection.restore(protection.text).text, text)
+})

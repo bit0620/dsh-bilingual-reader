@@ -83,3 +83,10 @@ test('parseBatchResponse rejects a batch whose entry count does not match', () =
   assert.deepEqual(parseBatchResponse('["甲","乙"]', 2), ['甲', '乙'])
   assert.throws(() => parseBatchResponse('{"translations":[]}', 1), /没有返回任何译文/)
 })
+
+test('parseBatchResponse never returns a JSON envelope as the translation', () => {
+  assert.deepEqual(parseBatchResponse('{"translation":"你好"}', 1), ['你好'])
+  // A truncated envelope must fail the block instead of being cached verbatim.
+  assert.throws(() => parseBatchResponse('{"translations":["这是被截断的译', 1), /JSON/)
+  assert.deepEqual(parseBatchResponse('plain 中文译文', 1), ['plain 中文译文'])
+})

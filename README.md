@@ -163,7 +163,7 @@ dsh plugin --profile web add file:C:/path/to/dsh-bilingual-reader
 
 ```sh
 npm install
-npm test          # 78 项单测：切分、保护、提示词、缓存、术语表与术语匹配、质量检查、安全、store/translator、任务生命周期、HTTP 路由、PDF/DOCX 导入、Agent 工具
+npm test          # 92 项单测：切分、回复分块、保护、提示词、缓存、术语表与术语匹配、质量检查、安全、store/translator、任务生命周期、HTTP 路由、PDF/DOCX 导入、Agent 工具
 npm run verify    # 本地 HTTP fixture → 抓取 → 翻译 → 导出 → 缓存；另含划词翻译、PDF/DOCX 导入与 token 计数
 npm run dev       # 带示范模型的本地 UI：http://127.0.0.1:4183/dsh-bilingual-reader/
 ```

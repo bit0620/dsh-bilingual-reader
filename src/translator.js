@@ -53,6 +53,7 @@ export function createCompletion(ctx) {
 
     let text = ''
     let failure = null
+    let truncated = false
     let usage
     let stream
     try {
@@ -77,6 +78,9 @@ export function createCompletion(ctx) {
           if (chunk.reason?.kind === 'error' || chunk.reason?.kind === 'aborted') {
             failure = chunk.reason.failure ?? chunk.reason
           }
+          // A cut-off answer parses as malformed JSON or as a partial string;
+          // neither may be shown or cached as a translation.
+          if (chunk.reason?.kind === 'max-tokens') truncated = true
           break
         }
       }
@@ -86,6 +90,7 @@ export function createCompletion(ctx) {
     }
     if (failure !== null) throw new Error(`模型调用失败：${failureText(failure)}`)
     if (text.trim() === '') throw new Error('模型没有返回内容')
+    if (truncated) throw new Error('模型输出被截断（达到 max_tokens 上限）')
     return {
       text: text.trim(),
       provider: selection.provider,

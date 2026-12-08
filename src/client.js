@@ -1,4 +1,5 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
+import { MAX_REPLY_CHARS, splitReply } from './chunk.js'
 
 export const name = 'dsh-bilingual-reader-client'
 export const inject = ['slots', 'uiConversation']
@@ -6,9 +7,6 @@ export const inject = ['slots', 'uiConversation']
 const ID = 'dsh-bilingual-reader'
 const LABEL = '双语阅读'
 const API = '/dsh-bilingual-reader/api'
-/** Reply translation is capped so one click cannot queue dozens of requests. */
-const MAX_REPLY_CHARS = 20_000
-const CHUNK_CHARS = 3_500
 
 const CARD = {
   display: 'flex',
@@ -74,45 +72,16 @@ function errorText(error) {
   return error instanceof Error ? error.message : String(error)
 }
 
-async function requestTranslation(text) {
+async function requestTranslation(text, signal) {
   const response = await fetch(`${API}/translate-plain`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ text }),
+    ...(signal === undefined ? {} : { signal }),
   })
   const data = await response.json().catch(() => ({}))
   if (!response.ok || data.ok === false) throw new Error(data.error || `HTTP ${response.status}`)
   return data
-}
-
-/**
- * Split a reply into request-sized chunks on line boundaries. A single line
- * longer than the chunk size is cut so a minified code block cannot produce a
- * request the server rejects for length.
- */
-export function splitReply(text) {
-  const value = String(text ?? '').trim()
-  if (value === '') return []
-  if (value.length <= CHUNK_CHARS) return [value]
-  const chunks = []
-  let current = ''
-  const push = () => {
-    if (current !== '') chunks.push(current)
-    current = ''
-  }
-  for (const rawLine of value.split('\n')) {
-    let line = rawLine
-    while (line.length > CHUNK_CHARS) {
-      push()
-      chunks.push(line.slice(0, CHUNK_CHARS))
-      line = line.slice(CHUNK_CHARS)
-    }
-    if (current === '') current = line
-    else if (current.length + 1 + line.length > CHUNK_CHARS) { push(); current = line }
-    else current = `${current}\n${line}`
-  }
-  push()
-  return chunks
 }
 
 /**
@@ -157,6 +126,11 @@ class SessionTranslations {
     this.view = { selection: null, replies: new Map() }
     this.listeners = new Set()
     this.selectionController = null
+    // Every startReply bumps the message's run id. A loop keeps writing only
+    // while its own id is still the live one, so a clear followed by a new
+    // translation cannot leave the old loop running alongside the new.
+    this.replyRuns = new Map()
+    this.replyControllers = new Map()
   }
 
   getSnapshot = () => this.view
@@ -175,6 +149,9 @@ class SessionTranslations {
 
   dispose() {
     this.selectionController?.abort()
+    for (const controller of this.replyControllers.values()) controller.abort()
+    this.replyControllers.clear()
+    this.replyRuns.clear()
     this.listeners.clear()
   }
 
@@ -232,6 +209,14 @@ class SessionTranslations {
       this.setReply(messageId, { status: 'error', text: '', error: '这条回复没有可翻译的正文', visible: true, truncated: false, glossary: 0 })
       return
     }
+    // Cancel whatever run this message had: a retry after an error and a
+    // re-start after a clear both must not race the previous loop.
+    this.replyControllers.get(messageId)?.abort()
+    const run = (this.replyRuns.get(messageId) ?? 0) + 1
+    this.replyRuns.set(messageId, run)
+    const controller = new AbortController()
+    this.replyControllers.set(messageId, controller)
+    const live = () => this.replyRuns.get(messageId) === run
     this.setReply(messageId, { status: 'loading', text: '', error: '', visible: true, truncated: false, glossary: 0 })
     try {
       const truncated = source.length > MAX_REPLY_CHARS
@@ -239,14 +224,14 @@ class SessionTranslations {
       const parts = []
       let glossary = 0
       for (const chunk of chunks) {
-        // The user can clear this reply while later chunks are still queued;
-        // stop paying for requests nobody will see.
-        if (this.view.replies.get(messageId) === undefined) return
-        const data = await requestTranslation(chunk)
+        // The user can clear this reply (or start a new run) while later
+        // chunks are still queued; stop paying for requests nobody will see.
+        if (!live()) return
+        const data = await requestTranslation(chunk, controller.signal)
         parts.push(data.text)
         glossary = Math.max(glossary, Number(data.glossaryTerms) || 0)
       }
-      if (this.view.replies.get(messageId) === undefined) return
+      if (!live()) return
       this.setReply(messageId, {
         status: 'done',
         text: parts.join('\n\n'),
@@ -256,8 +241,10 @@ class SessionTranslations {
         glossary,
       })
     } catch (error) {
-      if (this.view.replies.get(messageId) === undefined) return
+      if (!live() || controller.signal.aborted) return
       this.setReply(messageId, { status: 'error', text: '', error: errorText(error), visible: true, truncated: false, glossary: 0 })
+    } finally {
+      if (this.replyControllers.get(messageId) === controller) this.replyControllers.delete(messageId)
     }
   }
 
@@ -268,6 +255,10 @@ class SessionTranslations {
   }
 
   removeReply(messageId) {
+    // Keep the run counter: deleting it would let a fresh start reuse the id
+    // of a loop that is still awaiting a response and resurrect it.
+    this.replyControllers.get(messageId)?.abort()
+    this.replyControllers.delete(messageId)
     this.setReply(messageId, null)
   }
 }
@@ -390,19 +381,22 @@ function ReplyTranslateAction({ messageId, useChat, useTranslations, startReply,
   const text = useChat(snapshot => assistantSource(snapshot, messageId))
   const entry = useTranslations(view => view.replies.get(messageId))
   const loading = entry?.status === 'loading'
+  const failed = entry?.status === 'error'
   const visible = entry !== undefined && entry.visible === true
-  const label = loading ? '译…' : visible ? '原文' : '译'
-  const title = loading ? '正在翻译这条回复' : visible ? '收起译文' : '翻译这条回复'
+  const label = loading ? '译…' : failed ? '重试' : visible ? '原文' : '译'
+  const title = loading ? '正在翻译这条回复' : failed ? '翻译失败，点击重试' : visible ? '收起译文' : '翻译这条回复'
   return h('button', {
     type: 'button',
-    style: { ...ACTION_BUTTON, ...(visible ? { color: 'var(--dsw-alias-state-business-primary, #4c6ef5)' } : {}) },
+    style: { ...ACTION_BUTTON, ...(visible || failed ? { color: 'var(--dsw-alias-state-business-primary, #4c6ef5)' } : {}) },
     'aria-label': title,
     title,
     'aria-pressed': visible,
     disabled: loading || String(text ?? '').trim() === '',
     onClick: () => {
       if (loading) return
-      if (entry === undefined) startReply(messageId, text)
+      // An error entry is a failed attempt, not a visible translation: the
+      // button retries instead of just re-showing the stale error.
+      if (entry === undefined || failed) startReply(messageId, text)
       else setReplyVisible(messageId, !visible)
     },
   }, label)
@@ -488,6 +482,35 @@ export function apply(ctx) {
     for (const store of stores.values()) store.dispose()
     stores.clear()
   }, 'dsh-bilingual-reader: per-session translations')
+
+  // Closed sessions never unmount their slots, so nothing else would release
+  // their reply maps. `sessions` is read through ctx.get because it is not a
+  // hard dependency of this plugin; when the host has no session service the
+  // stores simply live until unload.
+  const sessions = typeof ctx.get === 'function' ? ctx.get('sessions', false) : undefined
+  const sessionList = sessions?.list
+  if (sessionList !== undefined && typeof sessionList.subscribe === 'function') {
+    ctx.effect(() => {
+      // A session that was never in a ready catalog is new (its list row may
+      // still be in flight) and must not be evicted on the first prune.
+      const seen = new Set()
+      const prune = () => {
+        const snapshot = sessionList.getSnapshot()
+        // Wait for the catalog: a pending list is empty, and treating that as
+        // "every session closed" would drop live translations.
+        if (snapshot?.phase !== 'ready') return
+        const live = new Set([...(snapshot.ids ?? []), ...Object.keys(snapshot.byId ?? {})])
+        for (const [id, store] of stores) {
+          if (live.has(id)) { seen.add(id); continue }
+          if (!seen.has(id)) continue
+          store.dispose()
+          stores.delete(id)
+        }
+      }
+      prune()
+      return sessionList.subscribe(prune)
+    }, 'dsh-bilingual-reader: evict closed sessions')
+  }
 
   slots.inject('sidebar.panellist', () => slots.register({
     name: 'sidebar.panellist',

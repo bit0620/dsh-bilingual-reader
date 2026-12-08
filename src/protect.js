@@ -29,6 +29,38 @@ function looksLikeInlineMath(content) {
 }
 
 /**
+ * Replace each fenced block with one token. A closing fence may be longer than
+ * the opening one (CommonMark allows it), which a backreference cannot express,
+ * so this is a line scan. An unclosed fence runs to the end of the text: a
+ * streaming reply may be cut before its closing fence arrives.
+ */
+function protectFences(text, pushValue) {
+  const lines = text.split('\n')
+  const result = []
+  let index = 0
+  while (index < lines.length) {
+    const open = /^[ \t]*(`{3,}|~{3,})/.exec(lines[index])
+    if (open === null) {
+      result.push(lines[index])
+      index += 1
+      continue
+    }
+    const marker = open[1]
+    let end = lines.length - 1
+    for (let cursor = index + 1; cursor < lines.length; cursor += 1) {
+      const close = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(lines[cursor])
+      if (close !== null && close[1][0] === marker[0] && close[1].length >= marker.length) {
+        end = cursor
+        break
+      }
+    }
+    result.push(pushValue(lines.slice(index, end + 1).join('\n')))
+    index = end + 1
+  }
+  return result.join('\n')
+}
+
+/**
  * Protect inline code, LaTeX, link targets, raw URLs and HTML tags before a
  * block is sent to the model. The model is told to keep the tokens verbatim;
  * restoreInline puts the original fragments back. If the model drops a token,
@@ -51,6 +83,15 @@ export function protectInline(text) {
     })
   }
 
+  // Whole fenced blocks first: selection/reply translation does not run block
+  // segmentation, so a fence reaches this function intact. Protect it as one
+  // token, otherwise only the backtick runs are tokenized and the model
+  // rewrites the code body.
+  output = protectFences(output, value => {
+    const index = values.length
+    values.push(value)
+    return tokenFor(index)
+  })
   // Inline code and fenced fragments that survived block segmentation.
   protect(/`[^`\n]*`/g)
   // Display LaTeX is unambiguous.
