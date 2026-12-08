@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer, request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -25,6 +25,8 @@ const complete = async user => {
     text: JSON.stringify({
       translations: payload.blocks.map(text => translateBlocks(text)),
     }),
+    // Providers report usage; the store folds it into the panel tally.
+    usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
   }
 }
 
@@ -54,7 +56,8 @@ function request(port, path, options = {}) {
       })
     })
     request.on('error', reject)
-    request.end(options.body === undefined ? undefined : JSON.stringify(options.body))
+    if (options.raw === undefined) request.end(options.body === undefined ? undefined : JSON.stringify(options.body))
+    else request.end(options.raw)
   })
 }
 
@@ -228,5 +231,86 @@ test('read-text rejects empty and oversized text', async () => {
     })
     assert.equal(oversized.status, 400)
     assert.match(oversized.body.error, /字符上限/)
+  })
+})
+
+test('translate-plain returns one string, then serves it from cache', async () => {
+  await withServer(async ({ store, port }) => {
+    const first = await request(port, `${PREFIX}/api/translate-plain`, {
+      method: 'POST',
+      body: { text: 'Hello world.' },
+    })
+    assert.equal(first.status, 200)
+    assert.equal(first.body.ok, true)
+    assert.equal(first.body.cached, false)
+    assert.equal(first.body.text, '【译】Hello world.')
+    assert.deepEqual(first.body.glossaryTerms, 0)
+
+    const second = await request(port, `${PREFIX}/api/translate-plain`, {
+      method: 'POST',
+      body: { text: 'Hello world.' },
+    })
+    assert.equal(second.status, 200)
+    assert.equal(second.body.cached, true)
+    assert.equal(second.body.text, first.body.text)
+
+    const missing = await request(port, `${PREFIX}/api/translate-plain`, { method: 'POST', body: { text: ' ' } })
+    assert.equal(missing.status, 400)
+    assert.match(missing.body.error, /缺少 text/)
+
+    assert.ok(store.stats().cache.hits >= 1)
+  })
+})
+
+test('import accepts a raw PDF body and keeps page anchors', async () => {
+  await withServer(async ({ store, port }) => {
+    const bytes = await readFile(new URL('./fixtures/sample.pdf', import.meta.url))
+    const imported = await request(port, `${PREFIX}/api/import?filename=sample.pdf&targetLang=zh-CN`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/pdf' },
+      raw: bytes,
+    })
+    assert.equal(imported.status, 200)
+    assert.equal(imported.body.ok, true)
+    assert.equal(imported.body.doc.source, 'pdf')
+    const done = await store.waitForJob(imported.body.doc.id, { timeoutMs: 10_000 })
+    assert.ok(['done', 'partial'].includes(done.status))
+    const got = await request(port, `${PREFIX}/api/docs/${imported.body.doc.id}`)
+    assert.equal(got.status, 200)
+    assert.equal(got.body.doc.meta.source, 'pdf')
+    assert.equal(got.body.doc.meta.pages, 1)
+    assert.match(got.body.doc.blocks[0].originalHtml, /第 1 页/)
+  })
+})
+
+test('import rejects a missing filename and an unsupported extension', async () => {
+  await withServer(async ({ port }) => {
+    const noName = await request(port, `${PREFIX}/api/import`, { method: 'POST', raw: Buffer.from('x') })
+    assert.equal(noName.status, 400)
+    assert.match(noName.body.error, /缺少 filename/)
+
+    const badKind = await request(port, `${PREFIX}/api/import?filename=slides.pptx`, {
+      method: 'POST',
+      raw: Buffer.from('x'),
+    })
+    assert.equal(badKind.status, 400)
+    assert.match(badKind.body.error, /只支持/)
+  })
+})
+
+test('health and stats report the engine and token tally', async () => {
+  await withServer(async ({ port }) => {
+    const health = await request(port, `${PREFIX}/api/health`)
+    assert.equal(health.status, 200)
+    assert.equal(health.body.version, '0.3.0')
+    // This fixture store is built without an engine, so describe() is absent.
+    assert.equal(health.body.engine, null)
+    assert.equal(typeof health.body.tokens.totalTokens, 'number')
+
+    await request(port, `${PREFIX}/api/translate-plain`, { method: 'POST', body: { text: 'Hello.' } })
+    const stats = await request(port, `${PREFIX}/api/stats`)
+    assert.equal(stats.status, 200)
+    assert.ok(stats.body.tokens.calls >= 1)
+    assert.ok(stats.body.cache.size >= 1)
   })
 })

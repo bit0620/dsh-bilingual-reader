@@ -6,6 +6,7 @@ import { sha256 } from './util.js'
 
 export const PREFIX = '/dsh-bilingual-reader'
 const API_PREFIX = `${PREFIX}/api`
+const VERSION = '0.3.0'
 
 const STATIC_FILES = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -67,6 +68,23 @@ function writeError(res, status, message) {
   writeJson(res, status, { ok: false, error: message })
 }
 
+/**
+ * Read a raw upload body. The filename travels in the query string because a
+ * multipart parser is a dependency the plugin does not otherwise need; the
+ * browser sends the bytes as-is with the file's MIME type.
+ */
+async function readBinaryBody(req, maxBytes) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > maxBytes) throw new Error(`文件超过 ${Math.round(maxBytes / 1024 / 1024)} MB 上限`)
+    chunks.push(chunk)
+  }
+  if (chunks.length === 0) throw new Error('请求体为空')
+  return Buffer.concat(chunks)
+}
+
 async function readJsonBody(req, maxBytes = 1024 * 1024) {
   const chunks = []
   let size = 0
@@ -105,6 +123,7 @@ function summarizeDoc(doc) {
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
     truncated: doc.truncated === true,
+    source: doc.meta?.source ?? (doc.url ? 'web' : 'paste'),
     stats: doc.stats,
   }
 }
@@ -173,12 +192,15 @@ async function handleApi(req, res, url, store) {
     return writeJson(res, 200, {
       ok: true,
       name: 'dsh-bilingual-reader',
+      version: VERSION,
       dir: store.dir,
       ai: store.aiEnabled,
+      engine: stats.engine,
       targetLang: store.config.targetLang,
       languages: TARGET_LANGUAGES,
       cache: stats.cache,
       glossary: stats.glossary,
+      tokens: stats.tokens,
     })
   }
 
@@ -222,6 +244,45 @@ async function handleApi(req, res, url, store) {
       }, { targetLang: body.targetLang })
       await store.startJob(doc)
       return writeJson(res, 200, { ok: true, doc: summarizeDoc(doc) })
+    } catch (error) {
+      return writeError(res, 400, error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  if (segments[0] === 'import' && segments.length === 1) {
+    if (method !== 'POST') return writeError(res, 405, 'method not allowed')
+    const filename = (url.searchParams.get('filename') ?? '').trim()
+    if (filename === '') return writeError(res, 400, '缺少 filename')
+    try {
+      const data = await readBinaryBody(req, store.config.maxUploadBytes)
+      const doc = await store.createDocFromFile({ filename, data }, {
+        targetLang: url.searchParams.get('targetLang') ?? undefined,
+      })
+      await store.startJob(doc)
+      return writeJson(res, 200, { ok: true, doc: summarizeDoc(doc) })
+    } catch (error) {
+      return writeError(res, 400, error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  // Plain-text translation for the in-conversation surfaces (selection, reply).
+  // Unlike /translate it returns one string instead of a block document.
+  if (segments[0] === 'translate-plain' && segments.length === 1) {
+    if (method !== 'POST') return writeError(res, 405, 'method not allowed')
+    const body = await readJsonBody(req)
+    if (typeof body.text !== 'string' || body.text.trim() === '') {
+      return writeError(res, 400, '缺少 text')
+    }
+    try {
+      const result = await store.translatePlain(body.text, { targetLang: body.targetLang })
+      return writeJson(res, 200, {
+        ok: true,
+        text: result.text,
+        cached: result.cached,
+        warnings: result.warnings,
+        glossaryTerms: result.glossary,
+        tokens: result.usage ?? null,
+      })
     } catch (error) {
       return writeError(res, 400, error instanceof Error ? error.message : String(error))
     }

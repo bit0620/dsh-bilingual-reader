@@ -5,6 +5,7 @@ import { normalizeTargetLang, targetLanguageName } from './config.js'
 import { parseArticle } from './extract.js'
 import { fetchHtml } from './fetch.js'
 import { Glossary } from './glossary.js'
+import { importDocument } from './import.js'
 import { bilingualMarkdown, segmentMarkdown } from './segment.js'
 import { Translator } from './translator.js'
 import { nowIso, readJson, sha256, writeJsonAtomic, writeTextAtomic } from './util.js'
@@ -17,17 +18,25 @@ function sleep(ms) {
 }
 
 export class BilingualStore {
-  constructor(config, { complete = null } = {}) {
+  constructor(config, { complete = null, engine = null } = {}) {
     this.config = config
     this.dir = config.dir
+    this.engine = engine
     this.docsDir = join(config.dir, 'docs')
     this.cache = new TranslationCache({ file: join(config.dir, 'cache.json'), limit: config.cacheLimit })
     this.glossary = new Glossary({ file: join(config.dir, 'glossary.json'), limit: config.glossaryLimit })
+    this.tokens = { inputTokens: 0, outputTokens: 0, totalTokens: 0, calls: 0 }
     this.translator = new Translator({
       config,
       cache: this.cache,
       glossary: this.glossary,
       complete,
+      onUsage: usage => {
+        this.tokens.inputTokens += usage.inputTokens
+        this.tokens.outputTokens += usage.outputTokens
+        this.tokens.totalTokens += usage.totalTokens
+        this.tokens.calls += 1
+      },
     })
     this.jobs = new Map()
     this.saveQueue = Promise.resolve()
@@ -115,6 +124,32 @@ export class BilingualStore {
         contentType: fetched.contentType,
       },
     }, { targetLang })
+  }
+
+  /**
+   * Import an uploaded PDF/DOCX/Markdown file into a bilingual document.
+   * @param {{ filename: string, data: Uint8Array }} upload
+   * @param {{ targetLang?: string }} options
+   */
+  async createDocFromFile({ filename, data }, options = {}) {
+    await this.ready()
+    const imported = await importDocument({ filename, data })
+    const markdown = imported.markdown.length > this.config.maxMarkdownChars
+      ? `${imported.markdown.slice(0, this.config.maxMarkdownChars)}\n\n> 内容过长，已截断。`
+      : imported.markdown
+    const truncated = imported.markdown.length > this.config.maxMarkdownChars
+    return this.createDoc({
+      markdown,
+      title: imported.title || filename,
+      url: '',
+      meta: {
+        ...(imported.meta ?? {}),
+        filename,
+        bytes: data.length ?? data.byteLength ?? 0,
+        charCount: markdown.length,
+        truncated,
+      },
+    }, { targetLang: options.targetLang })
   }
 
   async createDoc({ markdown, title, url = '', meta = {} }, options = {}) {
@@ -373,6 +408,26 @@ export class BilingualStore {
       jobs: this.jobs.size,
       cache: this.cache.stats(),
       glossary: this.glossary.list().length,
+      tokens: { ...this.tokens },
+      engine: this.engine?.describe?.() ?? null,
     }
+  }
+
+  /**
+   * Translate one selection for the in-conversation surfaces. Plain text, no
+   * markdown segmentation, no document created; the cache still applies.
+   */
+  async translatePlain(text, options = {}) {
+    await this.ready()
+    const value = String(text ?? '')
+    if (value.length > this.config.maxTranslateChars) {
+      throw new Error(`选中文本超过 ${this.config.maxTranslateChars} 字符上限`)
+    }
+    const result = await this.translator.translatePlain(value, {
+      targetLang: normalizeTargetLang(options.targetLang, this.config.targetLang),
+      signal: options.signal,
+    })
+    await this.cache.flush()
+    return result
   }
 }

@@ -42,12 +42,33 @@ export function targetLanguageName(code) {
   return LANGUAGE_NAMES[code] ?? LANGUAGE_NAMES['zh-CN']
 }
 
+function engineFromEnv(env) {
+  const baseUrl = String(env.DSH_BILINGUAL_OPENAI_BASE_URL ?? '').trim().replace(/\/+$/, '')
+  const model = String(env.DSH_BILINGUAL_OPENAI_MODEL ?? '').trim()
+  // Setting a base URL is enough to opt into the OpenAI-compatible engine; the
+  // explicit engine variable exists for profiles that also set other engine
+  // variables and want to force the DSH default back on.
+  const requested = String(env.DSH_BILINGUAL_ENGINE ?? '').trim().toLowerCase()
+  const kind = requested === 'dsh' ? 'dsh' : (requested === 'openai' || baseUrl !== '' ? 'openai' : 'dsh')
+  return {
+    kind,
+    baseUrl,
+    model,
+    apiKey: String(env.DSH_BILINGUAL_OPENAI_API_KEY ?? '').trim(),
+  }
+}
+
 export function loadConfig(env = process.env) {
   const dir = resolve(expandHome(env.DSH_BILINGUAL_READER_DIR || DEFAULT_DIR))
   return {
     dir,
+    engine: engineFromEnv(env),
+    maxUploadBytes: positiveInt(env.DSH_BILINGUAL_MAX_UPLOAD_BYTES, 15 * 1024 * 1024),
     targetLang: normalizeTargetLang(env.DSH_BILINGUAL_TARGET_LANG, 'zh-CN'),
     timeoutMs: positiveInt(env.DSH_BILINGUAL_TIMEOUT_MS, 20_000),
+    // Model answers are much slower than a page fetch; a local model behind an
+    // OpenAI-compatible endpoint can take a minute for one 3500-character batch.
+    modelTimeoutMs: positiveInt(env.DSH_BILINGUAL_MODEL_TIMEOUT_MS, 120_000),
     maxBytes: positiveInt(env.DSH_BILINGUAL_MAX_BYTES, 5 * 1024 * 1024),
     maxMarkdownChars: positiveInt(env.DSH_BILINGUAL_MAX_MARKDOWN_CHARS, 400_000),
     maxRedirects: positiveInt(env.DSH_BILINGUAL_MAX_REDIRECTS, 5),
@@ -62,7 +83,7 @@ export function loadConfig(env = process.env) {
     blockFakeIp: env.DSH_BILINGUAL_BLOCK_FAKE_IP === '1' || env.DSH_BILINGUAL_BLOCK_FAKE_IP === 'true',
     userAgent:
       env.DSH_BILINGUAL_USER_AGENT ||
-      'dsh-bilingual-reader/0.1 (+https://github.com/Bit0620/dsh-bilingual-reader)',
+      'dsh-bilingual-reader/0.3 (+https://github.com/Bit0620/dsh-bilingual-reader)',
     proxy:
       env.DSH_BILINGUAL_PROXY ||
       env.HTTPS_PROXY ||

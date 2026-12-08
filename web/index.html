@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>双语阅读 · DSH</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./style.css?v=0.2.2">
+  <link rel="stylesheet" href="./style.css?v=0.3.0">
 </head>
 <body>
   <div id="app">
@@ -14,7 +14,7 @@
         <span class="brand-mark" aria-hidden="true">译</span>
         <div>
           <h1>双语阅读</h1>
-          <p>网页与文档的结构化双语对照 · 术语表 · 缓存</p>
+          <p>网页、PDF / DOCX 与对话的结构化双语对照 · 术语表 · 缓存</p>
         </div>
       </div>
       <div class="top-actions">
@@ -24,6 +24,7 @@
           <button type="button" id="font-larger" class="icon-button" aria-label="增大字号" title="增大字号">A+</button>
         </div>
         <button type="button" id="help-btn" class="icon-button" aria-label="快捷键帮助" title="快捷键帮助（?）">?</button>
+        <button type="button" id="stats-btn" class="button ghost" title="翻译引擎、token 与缓存">用量 <span id="stats-badge">0</span></button>
         <button type="button" id="glossary-btn" class="button ghost">术语表 <span id="glossary-count">0</span></button>
       </div>
     </header>
@@ -32,14 +33,21 @@
       <div class="composer-modes" role="group" aria-label="输入方式">
         <button type="button" data-compose-mode="url" class="active" aria-pressed="true">网页链接</button>
         <button type="button" data-compose-mode="text" aria-pressed="false">粘贴文本</button>
+        <button type="button" data-compose-mode="file" aria-pressed="false">上传文档</button>
       </div>
       <form id="read-form" autocomplete="off">
         <input id="url-input" type="url" placeholder="粘贴网页链接，例如 https://example.com/article" required>
         <textarea id="text-input" rows="4" placeholder="粘贴 Markdown 或纯文本，最多 20000 字符" required hidden></textarea>
+        <div id="file-input-wrap" class="file-input" hidden>
+          <button type="button" id="file-pick" class="button">选择 PDF / DOCX / Markdown</button>
+          <span id="file-name" class="file-name">未选择文件</span>
+          <input type="file" id="file-input" accept=".pdf,.docx,.md,.markdown,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/markdown,text/plain" hidden>
+        </div>
         <select id="lang-select" aria-label="目标语言"></select>
         <button type="submit" id="read-btn" class="button primary">读取并翻译</button>
       </form>
       <p class="hint" id="ai-hint">正在检查模型…</p>
+      <p class="hint" id="engine-hint" hidden></p>
       <p class="notice" id="notice" role="status" hidden></p>
     </section>
 
@@ -56,11 +64,12 @@
         <div id="empty" class="empty-state">
           <div class="empty-mark" aria-hidden="true">译</div>
           <h2>把网页读成双语</h2>
-          <p>粘贴一个公开文章链接或一段正文，也可以让 Agent 调用 <code>bilingual_read_url</code>。代码、公式、链接和表格保持原样，只翻译正文。</p>
+          <p>粘贴一个公开文章链接、一段正文，或上传 PDF / DOCX / Markdown；也可以让 Agent 调用 <code>bilingual_read_url</code> 或 <code>bilingual_translate_document</code>。代码、公式、链接和表格保持原样，只翻译正文。</p>
           <ul>
             <li>上下 / 对照 / 原文 / 译文四种视图</li>
+            <li>PDF 保留页码、DOCX 保留标题层级与表格</li>
             <li>术语表 + 内容哈希缓存，重复段落不再调用模型</li>
-            <li>导出双语 Markdown，保留标题层级与代码块</li>
+            <li>导出双语 Markdown；用量面板显示 token 与缓存命中率</li>
           </ul>
         </div>
 
@@ -123,6 +132,15 @@
       <p class="notice" id="glossary-notice" role="status" hidden></p>
     </dialog>
 
+    <dialog id="stats-dialog" class="dialog" aria-labelledby="stats-title">
+      <div class="dialog-head">
+        <h2 id="stats-title">翻译引擎与用量</h2>
+        <button type="button" id="stats-close" class="icon-button" aria-label="关闭">×</button>
+      </div>
+      <p class="dialog-hint">token 与缓存命中来自本次进程；缓存保存在本机，重复内容不会再次调用模型。</p>
+      <dl class="stats-list" id="stats-list"></dl>
+    </dialog>
+
     <dialog id="toc-dialog" class="dialog toc-dialog" aria-labelledby="toc-title">
       <div class="dialog-head">
         <h2 id="toc-title">目录</h2>
@@ -154,6 +172,6 @@
       </dl>
     </dialog>
   </div>
-  <script src="./app.js?v=0.2.2"></script>
+  <script src="./app.js?v=0.3.0"></script>
 </body>
 </html>

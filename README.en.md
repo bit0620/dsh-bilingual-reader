@@ -2,7 +2,7 @@
 
 [中文](README.md) | **English**
 
-> **Read the web bilingually: the translation sits under each paragraph while code, formulas, links and tables stay intact.** A local-first reading workbench for DeepSeek Harness.
+> **Read the web, documents and chat bilingually: the translation sits under each paragraph while code, formulas, links and tables stay intact.** A local-first reading workbench for DeepSeek Harness.
 
 [![test](https://github.com/bit0620/dsh-bilingual-reader/actions/workflows/test.yml/badge.svg)](https://github.com/bit0620/dsh-bilingual-reader/actions/workflows/test.yml)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -17,12 +17,13 @@ DSH already has 297 translation-related plugins, but most cover a single entry p
 This plugin replicates the core experience of Immersive Translate and Read Frog, but in a DSH-native way:
 
 - **Bilingual next to the original** — every paragraph keeps its translation underneath; no separate translation window.
-- **Web page or pasted text** — fetch a public article, or switch to **Paste text** when a login wall or SPA blocks extraction.
+- **Translation in the conversation** — right-click a selection in an assistant reply to translate it, then copy it or insert it into the composer; each reply also has its own **译** button so you translate only what you want, and the original always stays.
+- **Web page, text or document** — fetch a public article, switch to **Paste text** when a login wall or SPA blocks extraction, or upload a PDF / DOCX / Markdown file with page and heading anchors kept.
 - **Read while it translates** — finished paragraphs appear in place, and progress updates replace only the blocks that changed, so your scroll position stays put.
 - **Structure preserved** — code blocks, inline code, LaTeX, link URLs, tables and heading levels are protected; dropped tokens are detected and retried.
-- **Token-efficient** — blocks are batched into one request; translations are cached by `original + target language + glossary hash`.
+- **Token-efficient** — blocks are batched into one request; translations are cached by `original + target language + glossary hash`; the usage panel shows model calls, input/output tokens and the cache hit rate.
 - **Reusable** — a glossary enforces consistent terms, and translations that miss a required term or look untranslated are flagged for review; bilingual Markdown exports; agents read and write the same data.
-- **Local-first** — data lives in `~/.dsh-bilingual-reader/`; no telemetry, no separate API key.
+- **Local-first** — data lives in `~/.dsh-bilingual-reader/`; no telemetry. It uses the DSH model by default, so no extra API key is needed; an OpenAI-compatible endpoint is optional.
 
 ## Install
 
@@ -50,9 +51,17 @@ Restart DSH and open **Bilingual Reader** in the sidebar. The plugin uses the **
 
 ## Usage
 
+### In the conversation
+
+- **Selection translation** — select text in an assistant reply and right-click. A card shows the translation, with **Copy** and **Insert into composer** actions. Plain selection stays with `dsh-message-quotes`; this plugin only claims the context menu when a selection exists.
+- **Per-reply bilingual** — every assistant reply gets a **译** action. The first click appends a translation block and keeps the original; click **原文** to collapse it or `×` to clear it. Long replies are chunked at 3,500 characters; only the first 20,000 characters are translated and the block says so.
+- Both paths use the same plain-text endpoint and share the reader's glossary and cache, so a cached selection makes no model call.
+
 ### Sidebar
 
-Paste a public article URL, choose the target language (Simplified Chinese, Traditional Chinese, English, Japanese, Korean) and click **Read and translate**. If a page cannot be extracted, switch to **Paste text** and translate Markdown or plain text directly.
+Paste a public article URL, choose the target language (Simplified Chinese, Traditional Chinese, English, Japanese, Korean) and click **Read and translate**. If a page cannot be extracted, switch to **Paste text** and translate Markdown or plain text directly; or switch to **Upload document** and pick a PDF, DOCX, Markdown or plain-text file. PDFs get a `## 第 N 页` anchor per page (the reader's page-heading format, kept in the Chinese UI); DOCX keeps heading levels, lists, tables and bold text. Both stay fully viewable, searchable and exportable.
+
+- **Usage** — the top-bar **Usage** button shows the engine, model calls, input/output/total tokens, cache entries and hit rate, plus the glossary count.
 
 - **Inline** (default) — the translation sits directly under each paragraph, best for narrow windows and immersive reading.
 - **Bilingual** — original on the left, translation on the right.
@@ -81,17 +90,18 @@ The command returns a document id immediately; translation continues in the back
 | --- | --- |
 | `bilingual_read_url` | Fetch a public page, extract the article, translate and store a bilingual document; waits by default, `wait=false` for long reads |
 | `bilingual_translate` | Translate Markdown/plain text; `bilingual=true` returns original + translation |
+| `bilingual_translate_document` | Translate a local PDF / DOCX / Markdown / text file; waits by default, `wait=false` for long documents |
 | `bilingual_status` | Show progress, failed blocks and partial translations |
 | `bilingual_glossary` | List, add or remove glossary terms |
 
 ## How it works
 
-1. `fetchHtml` fetches the page with manual redirects, per-hop SSRF checks, DNS-rebinding protection and GBK/Big5 charset detection.
+1. `fetchHtml` fetches the page with manual redirects, per-hop SSRF checks, DNS-rebinding protection and GBK/Big5 charset detection. Uploaded PDFs are text-extracted per page with `unpdf`; DOCX goes through `mammoth` and the same Turndown rules.
 2. Readability extracts the article; Turndown converts it to Markdown.
 3. `segmentMarkdown` splits it into blocks: headings, paragraphs, lists, tables and quotes are translatable; code fences, rules and image-only blocks are skipped.
 4. `protectInline` replaces inline code, LaTeX, link URLs, bare URLs and HTML tags with `⟦n⟧` tokens.
 5. Up to 6 blocks / 3500 characters are sent per request; the model must return an ordered JSON array. A failed batch falls back to single-block requests, and 2 batches run at a time by default.
-6. Tokens are restored, heading prefixes are repaired, and translations are written to the cache by content hash.
+6. Tokens are restored, heading prefixes are repaired, and translations are written to the cache by content hash; provider usage is folded into the global token tally.
 7. Documents live under `~/.dsh-bilingual-reader/docs/<id>/`; the UI defaults to inline bilingual view and exports bilingual Markdown.
 
 ## Configuration
@@ -106,7 +116,16 @@ The command returns a document id immediately; translation continues in the back
 | `DSH_BILINGUAL_MAX_BLOCKS` | `400` | Max blocks per document |
 | `DSH_BILINGUAL_MAX_TRANSLATE_CHARS` | `20000` | Pasted-text and ad-hoc translation limit |
 | `DSH_BILINGUAL_MAX_BYTES` | `5242880` | Page size cap |
+| `DSH_BILINGUAL_MAX_UPLOAD_BYTES` | `15728640` | Upload size cap |
+| `DSH_BILINGUAL_MAX_MARKDOWN_CHARS` | `400000` | Markdown character cap (truncated beyond it) |
+| `DSH_BILINGUAL_ENGINE` | `dsh` | Engine: `dsh` (default model) or `openai` |
+| `DSH_BILINGUAL_OPENAI_BASE_URL` | empty | OpenAI-compatible endpoint; setting it enables that engine |
+| `DSH_BILINGUAL_OPENAI_MODEL` | empty | Model name for the compatible endpoint |
+| `DSH_BILINGUAL_OPENAI_API_KEY` | empty | Key for the compatible endpoint (environment only) |
+| `DSH_BILINGUAL_CACHE_LIMIT` | `20000` | Cache entry cap |
+| `DSH_BILINGUAL_GLOSSARY_LIMIT` | `500` | Glossary term cap |
 | `DSH_BILINGUAL_TIMEOUT_MS` | `20000` | Fetch timeout |
+| `DSH_BILINGUAL_MODEL_TIMEOUT_MS` | `120000` | Per-request model timeout (OpenAI-compatible engine) |
 | `DSH_BILINGUAL_PROXY` | environment proxy | Fetch proxy |
 | `DSH_BILINGUAL_ALLOW_PRIVATE` | `0` | Allow private hosts (tests only) |
 | `DSH_BILINGUAL_BLOCK_FAKE_IP` | `0` | Reject 198.18/15 fake-IPs (breaks Clash TUN) |
@@ -115,14 +134,14 @@ The command returns a document id immediately; translation continues in the back
 
 - http/https only; loopback, private, link-local, CGNAT, multicast and cloud-metadata hosts are rejected, and every redirect is re-checked.
 - Rendered HTML is filtered through a `sanitize-html` allowlist; HTTP routes are loopback-only.
-- Article text is never uploaded; no telemetry. Model calls go through the DSH provider.
+- Article text is never uploaded to the plugin's own service; no telemetry. Model calls go through the DSH provider by default. If you set `DSH_BILINGUAL_OPENAI_BASE_URL`, article text is sent to that endpoint instead, and the key is read from the environment only.
 - Cache and glossary are local JSON files that can be backed up or deleted.
 
 ## Limitations
 
 - Public pages only; login walls, SPAs and anti-bot pages may fail extraction. Switch to **Paste text** to translate the body directly.
-- No PDF/EPUB/DOCX layout translation in v0.1; convert PDFs to Markdown first.
-- Does not translate assistant replies (covered by `dsh-bilingual` / `dsh-think-translate`); it focuses on web and document reading.
+- Documents: PDF / DOCX / Markdown / plain text. PPTX, EPUB and scanned PDFs (OCR) are not supported.
+- In-conversation translation is **opt-in per reply**: nothing is translated automatically and the original is never rewritten.
 - Translation quality depends on the DSH default model; malformed batch responses fall back to single blocks.
 - Cache entries are shared across documents; changing the glossary produces new cache keys.
 
@@ -130,7 +149,9 @@ The command returns a document id immediately; translation continues in the back
 
 **Does this conflict with `dsh-reading-inbox`?** No. The inbox saves, organizes, searches and annotates; the bilingual reader fetches the article, translates it and shows the parallel text. With both installed, web documents get a **Save to reading inbox** action.
 
-**What content is supported?** Public web pages, or Markdown/plain text pasted directly. PDF, EPUB and DOCX layout translation are out of scope; convert them to Markdown first.
+**What content is supported?** Public web pages, pasted Markdown/plain text, and PDF, DOCX and Markdown files. PPTX, EPUB and scanned PDFs are not supported.
+
+**Does it conflict with `dsh-think-translate` / `dsh-bilingual`?** No, and it does not duplicate them. Those translate whole replies automatically; this plugin translates nothing until you click **译** on one reply, and it shares the reader's glossary and cache. Plain selection belongs to `dsh-message-quotes`; this plugin only takes over the context menu when text is selected.
 
 **Which model does it use?** The DSH default model, with no separate API key. If the profile has no model, the UI explains it; translated documents remain readable.
 
@@ -142,8 +163,8 @@ The command returns a document id immediately; translation continues in the back
 
 ```sh
 npm install
-npm test          # 62 tests: segmentation, protection, prompts, cache, glossary and term matching, quality checks, security, store/translator, job lifecycle, HTTP routes
-npm run verify    # local HTTP fixture → fetch → translate → export → cache
+npm test          # 76 tests: segmentation, protection, prompts, cache, glossary and term matching, quality checks, security, store/translator, job lifecycle, HTTP routes, PDF/DOCX import, agent tools
+npm run verify    # local HTTP fixture → fetch → translate → export → cache; also selection translation, PDF/DOCX import and token accounting
 npm run dev       # local UI with a demo model: http://127.0.0.1:4183/dsh-bilingual-reader/
 ```
 
@@ -161,6 +182,7 @@ Product shape inspired by [Immersive Translate](https://github.com/immersive-tra
 
 ## Release notes
 
+- [v0.3.0](docs/release-v0.3.0.md): in-conversation selection and per-reply translation, PDF/DOCX import, a usage panel (tokens and cache hit rate), and the `bilingual_translate_document` tool.
 - [v0.2.2](docs/release-v0.2.2.md): find-in-document, outline and review navigation, keyboard shortcuts, plus fixes for polling races, inherited scroll and deep-link syncing.
 - [v0.2.1](docs/release-v0.2.1.md): fixes for currency/inequality/nested protected fragments, misaligned batch translations, poisoned cache reuse, and retry/delete during a running job; 62 tests.
 - [v0.2.0](docs/release-v0.2.0.md): paste-text mode, reading-inbox handoff, translation quality warnings, text-size controls and a render cache.

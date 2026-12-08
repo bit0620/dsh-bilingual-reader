@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { loadConfig } from '../src/config.js'
+import { importDocument } from '../src/import.js'
 import { BilingualStore } from '../src/store.js'
 
 const fixture = await readFile(new URL('../test/fixtures/article.html', import.meta.url), 'utf8')
@@ -19,6 +20,8 @@ const port = await new Promise((resolve, reject) => {
 
 const complete = async user => {
   const payload = JSON.parse(user)
+  // Report usage like a real provider so the verify run also covers the token
+  // accounting the panel and /api/stats expose.
   return {
     text: JSON.stringify({
       translations: payload.blocks.map(text => {
@@ -26,6 +29,7 @@ const complete = async user => {
         return `【译】${text}`
       }),
     }),
+    usage: { inputTokens: 120, outputTokens: 40, totalTokens: 160 },
   }
 }
 
@@ -45,13 +49,35 @@ try {
   const exported = await store.exportMarkdown(doc.id)
   const codeBlocks = done.blocks.filter(block => block.type === 'code')
 
+  // Plain translation (the selection/reply path) and a document import both
+  // run through the same store, so the token tally must see both.
+  const plain = await store.translatePlain('Hello world.')
+  const pdf = await importDocument({
+    filename: 'sample.pdf',
+    data: await readFile(new URL('../test/fixtures/sample.pdf', import.meta.url)),
+  })
+  const docx = await importDocument({
+    filename: 'sample.docx',
+    data: await readFile(new URL('../test/fixtures/sample.docx', import.meta.url)),
+  })
+  const imported = await store.createDocFromFile({ filename: 'sample.md', data: Buffer.from('# Imported\n\nBody text.') })
+  await store.startJob(imported)
+  const importedDone = await store.waitForJob(imported.id, { timeoutMs: 20_000 })
+  const stats = store.stats()
+
   const checks = {
     status: done.status === 'done',
     translated: done.blocks.some(block => /【译】/.test(block.translation ?? '')),
     codePreserved: codeBlocks.length > 0 && codeBlocks.every(block => block.translation === ''),
     export: exported.includes('【译】') && exported.includes('const answer = 42'),
-    cache: store.cache.stats().size > 0,
+    cache: stats.cache.size > 0,
     requests: done.stats.requests > 0,
+    plain: plain.text.includes('【译】') && plain.cached === false,
+    plainCached: (await store.translatePlain('Hello world.')).cached === true,
+    pdf: pdf.meta.source === 'pdf' && /第 1 页/.test(pdf.markdown),
+    docx: docx.meta.source === 'docx' && /Document title/.test(docx.markdown),
+    import: importedDone.status === 'done' && importedDone.meta.source === 'text',
+    tokens: stats.tokens.calls > 0 && stats.tokens.totalTokens > 0,
   }
   const result = {
     ok: Object.values(checks).every(Boolean),
@@ -62,6 +88,9 @@ try {
       status: done.status,
       stats: done.stats,
     },
+    engine: stats.engine,
+    tokens: stats.tokens,
+    cache: stats.cache,
     dir,
   }
   console.log(JSON.stringify(result, null, 2))

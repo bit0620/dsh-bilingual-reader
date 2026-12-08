@@ -10,6 +10,7 @@ import { BilingualStore } from '../src/store.js'
 // translated block with 【示范译文】.
 const demoComplete = async user => {
   const payload = JSON.parse(user)
+  const input = Math.ceil(String(user).length / 4)
   return {
     text: JSON.stringify({
       translations: payload.blocks.map(text => {
@@ -17,6 +18,8 @@ const demoComplete = async user => {
         return `【示范译文】${text}`
       }),
     }),
+    // Pretend to be a provider that reports usage so the panel has numbers.
+    usage: { inputTokens: input, outputTokens: Math.ceil(input * 1.2), totalTokens: input + Math.ceil(input * 1.2) },
   }
 }
 
@@ -26,7 +29,10 @@ const config = loadConfig({
     process.env.DSH_BILINGUAL_READER_DIR || fileURLToPath(new URL('../.dev-data/', import.meta.url)),
   DSH_BILINGUAL_ALLOW_PRIVATE: process.env.DSH_BILINGUAL_ALLOW_PRIVATE || '1',
 })
-const store = new BilingualStore(config, { complete: demoComplete })
+// describe() is what the reader's 用量 panel shows for the engine row; keep the
+// shape identical to createEngine()'s DSH branch.
+const demoEngine = { describe: () => ({ kind: 'dsh', available: true }) }
+const store = new BilingualStore(config, { complete: demoComplete, engine: demoEngine })
 await store.ready()
 
 const [route] = createRoutes({

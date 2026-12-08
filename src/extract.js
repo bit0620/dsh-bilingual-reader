@@ -86,6 +86,15 @@ function makeTurndown(baseUrl) {
   return turndown
 }
 
+/**
+ * The HTML→Markdown converter used for articles, exposed so the document
+ * importer (DOCX via mammoth) emits the same GFM the reader expects.
+ * @param {string} [baseUrl] - base for resolving relative links; empty keeps them relative.
+ */
+export function createTurndown(baseUrl = '') {
+  return makeTurndown(baseUrl)
+}
+
 export function countWords(text) {
   const cjk = (text.match(/[぀-ヿ㐀-䶿一-鿿가-힯]/g) || []).length
   const latin = (text.replace(/[぀-ヿ㐀-䶿一-鿿가-힯]/g, ' ').match(/[A-Za-z0-9_]+/g) || []).length

@@ -53,6 +53,7 @@ export function createCompletion(ctx) {
 
     let text = ''
     let failure = null
+    let usage
     let stream
     try {
       stream = llm.stream({
@@ -69,6 +70,9 @@ export function createCompletion(ctx) {
       })
       for await (const chunk of stream) {
         if (chunk.type === 'text-delta') text += chunk.text
+        // Providers report usage on its own chunk; keep the last one because a
+        // retried step can report twice and the final count is authoritative.
+        if (chunk.type === 'usage') usage = chunk.usage
         if (chunk.type === 'finish') {
           if (chunk.reason?.kind === 'error' || chunk.reason?.kind === 'aborted') {
             failure = chunk.reason.failure ?? chunk.reason
@@ -82,7 +86,12 @@ export function createCompletion(ctx) {
     }
     if (failure !== null) throw new Error(`模型调用失败：${failureText(failure)}`)
     if (text.trim() === '') throw new Error('模型没有返回内容')
-    return { text: text.trim(), provider: selection.provider, model: selection.model }
+    return {
+      text: text.trim(),
+      provider: selection.provider,
+      model: selection.model,
+      ...(usage === undefined ? {} : { usage }),
+    }
   }
 }
 
@@ -109,11 +118,40 @@ function snippet(text, max = 180) {
 }
 
 export class Translator {
-  constructor({ config, cache, glossary, complete = null }) {
+  constructor({ config, cache, glossary, complete = null, onUsage = null }) {
     this.config = config
     this.cache = cache
     this.glossary = glossary
     this.complete = complete
+    this.onUsage = onUsage
+  }
+
+  /**
+   * Fold one completion's provider usage into the store-wide tally. A provider
+   * that reports nothing (some local servers) leaves the counters untouched
+   * instead of inventing numbers.
+   */
+  reportUsage(usage) {
+    if (usage === null || typeof usage !== 'object') return
+    const input = Number(usage.inputTokens) || 0
+    const output = Number(usage.outputTokens) || 0
+    if (input === 0 && output === 0) return
+    this.onUsage?.({ inputTokens: input, outputTokens: output, totalTokens: Number(usage.totalTokens) || input + output })
+  }
+
+  /** Same tally, but also stamped onto the document's own stats. */
+  recordUsage(doc, usage) {
+    if (usage === null || typeof usage !== 'object') return
+    const input = Number(usage.inputTokens) || 0
+    const output = Number(usage.outputTokens) || 0
+    if (input === 0 && output === 0) return
+    const tokens = doc.stats.tokens ?? { inputTokens: 0, outputTokens: 0, totalTokens: 0, calls: 0 }
+    tokens.inputTokens += input
+    tokens.outputTokens += output
+    tokens.totalTokens += Number(usage.totalTokens) || input + output
+    tokens.calls += 1
+    doc.stats.tokens = tokens
+    this.reportUsage(usage)
   }
 
   get enabled() {
@@ -150,6 +188,12 @@ export class Translator {
       pending,
       chars: translatable.reduce((sum, block) => sum + block.original.length, 0),
       translatedChars: translatable.reduce((sum, block) => sum + (block.translation?.length ?? 0), 0),
+      // Cache hit rate counts only the blocks this run had to decide on, so a
+      // retry of two failed blocks does not dilute an otherwise warm document.
+      cacheHitRate: (() => {
+        const decided = done
+        return decided === 0 ? 0 : cached / decided
+      })(),
     }
     doc.progress = translatable.length === 0 ? 1 : done / translatable.length
     return doc
@@ -163,7 +207,12 @@ export class Translator {
     }
     doc.status = 'running'
     doc.error = ''
-    doc.stats = { requests: 0, cacheHits: 0, ...(doc.stats ?? {}) }
+    doc.stats = {
+      requests: 0,
+      cacheHits: 0,
+      tokens: { inputTokens: 0, outputTokens: 0, totalTokens: 0, calls: 0 },
+      ...(doc.stats ?? {}),
+    }
 
     const translatable = doc.blocks.filter(block => block.translatable)
     const misses = []
@@ -251,6 +300,7 @@ export class Translator {
         maxTokens: estimateMaxTokens(batchText.length),
         signal: context.signal,
       })
+      this.recordUsage(doc, result.usage)
       translations = parseBatchResponse(result.text, protectedBlocks.length)
     } catch (error) {
       if (context.signal?.aborted) throw error
@@ -306,6 +356,7 @@ export class Translator {
         maxTokens: estimateMaxTokens(item.protection.text.length),
         signal: context.signal,
       })
+      this.recordUsage(doc, result.usage)
       const values = parseBatchResponse(result.text, 1)
       const restored = item.protection.restore(values[0] ?? '')
       if (restored.text.trim() === '') throw new Error('译文为空')
@@ -349,6 +400,53 @@ export class Translator {
     }
   }
 
+  /**
+   * Translate one plain selection without markdown segmentation. Selection
+   * translation returns a single string, so splitting it into blocks would
+   * only cost extra requests and reorder the answer.
+   */
+  async translatePlain(text, options = {}) {
+    const value = String(text ?? '').trim()
+    if (value === '') throw new Error('没有选中文本')
+    if (!this.enabled) throw new Error('没有可用的翻译模型；请先在 DSH 里配置模型或登录')
+    const targetLang = options.targetLang ?? this.config.targetLang
+    const protection = protectInline(value)
+    const glossaryTerms = this.glossary.list()
+    const terms = selectGlossary(glossaryTerms, value)
+    const key = this.cache.key(value, targetLang, this.glossary.hash())
+    const hit = this.cache.get(key, translation => protection.values.every(fragment => translation.includes(fragment)))
+    if (hit !== null) {
+      return { text: hit, cached: true, usage: undefined, warnings: [], glossary: terms.length }
+    }
+    const prompt = buildBatchPrompt({
+      blocks: [{ text: protection.text }],
+      targetLang,
+      glossary: terms,
+    })
+    const result = await this.complete(prompt.user, {
+      system: prompt.system,
+      maxTokens: estimateMaxTokens(protection.text.length),
+      signal: options.signal,
+    })
+    // Selections have no document, but their tokens still belong in the panel.
+    this.reportUsage(result.usage)
+    const values = parseBatchResponse(result.text, 1)
+    const restored = protection.restore(values[0] ?? '')
+    if (restored.text.trim() === '') throw new Error('模型返回了空译文')
+    // A dropped placeholder means a link, code span or formula vanished; do
+    // not cache it, because the same selection would silently stay broken.
+    const warnings = translationWarnings({ original: value, translation: restored.text, glossary: terms })
+    if (restored.missing.length > 0) warnings.push(`模型丢失了保护片段：${restored.missing.length}`)
+    else this.cache.set(key, restored.text.trim())
+    return {
+      text: restored.text.trim(),
+      cached: false,
+      usage: result.usage,
+      warnings,
+      glossary: terms.length,
+    }
+  }
+
   async translateText(text, options = {}) {
     const targetLang = options.targetLang ?? this.config.targetLang
     const { blocks } = segmentMarkdown(String(text ?? ''), { maxBlocks: this.config.maxBlocks })
@@ -370,7 +468,7 @@ export class Translator {
         warning: '',
         error: '',
       })),
-      stats: { requests: 0, cacheHits: 0 },
+      stats: { requests: 0, cacheHits: 0, tokens: { inputTokens: 0, outputTokens: 0, totalTokens: 0, calls: 0 } },
       progress: 0,
     }
     await this.translateDoc(doc, { signal: options.signal })

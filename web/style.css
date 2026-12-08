@@ -183,6 +183,38 @@ code, pre {
   font: inherit;
 }
 
+.file-input {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.file-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stats-list {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.stats-list dt { color: var(--muted); }
+.stats-list dd { margin: 0; font-variant-numeric: tabular-nums; }
+
 #url-input:focus, #text-input:focus, select:focus, input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);

@@ -1,3 +1,5 @@
+import { readFile, stat } from 'node:fs/promises'
+import { isAbsolute, resolve } from 'node:path'
 import { TARGET_LANGUAGES, targetLanguageName } from './config.js'
 import { bilingualMarkdown, translationMarkdown } from './segment.js'
 
@@ -143,6 +145,70 @@ export function registerTools(ctx, { store }) {
           body,
         ].join('\n'),
       }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'bilingual_translate_document',
+    description:
+      '翻译本机上的一个 PDF / DOCX / Markdown / 纯文本文件，保存为双语阅读文档并返回进度与译文预览。' +
+      '当用户说“翻译这份 PDF / 把这个 Word 文档翻成中文”并给出文件路径时使用。' +
+      '相对路径按当前工作目录解析；只支持 .pdf / .docx / .md / .markdown / .txt。' +
+      '默认等待翻译完成（最多约 2 分钟）；长文档可传 wait=false，再用 bilingual_status 查询。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        path: { type: 'string', description: '文件路径，绝对路径或相对当前工作目录的路径。' },
+        targetLang: {
+          type: 'string',
+          enum: LANG_ENUM,
+          description: '目标语言，默认使用插件配置（通常是 zh-CN）。',
+        },
+        wait: {
+          type: 'boolean',
+          description: '是否等待翻译完成；默认 true。长文档可以设 false 后轮询。',
+        },
+      },
+      required: ['path'],
+    },
+    output: OUTPUT,
+    timeoutMs: 150_000,
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      if (args === null || typeof args !== 'object' || typeof args.path !== 'string' || args.path.trim() === '') {
+        throw new Error('bilingual_translate_document 需要非空的 path')
+      }
+      const file = isAbsolute(args.path.trim()) ? args.path.trim() : resolve(process.cwd(), args.path.trim())
+      let info
+      try {
+        info = await stat(file)
+      } catch {
+        throw new Error(`找不到文件：${file}`)
+      }
+      if (!info.isFile()) throw new Error(`不是文件：${file}`)
+      // Same ceiling as an upload from the panel: this is a document, not a
+      // fetched page, so the page-size limit does not apply.
+      const limit = store.config.maxUploadBytes
+      if (info.size > limit) {
+        throw new Error(`文件超过 ${Math.round(limit / 1024 / 1024)} MB 上限`)
+      }
+      const data = await readFile(file)
+      const filename = file.split(/[\\/]/).pop()
+      const doc = await store.createDocFromFile({ filename, data }, {
+        targetLang: args.targetLang,
+      })
+      await store.startJob(doc)
+      const current = args.wait === false
+        ? doc
+        : await store.waitForJob(doc.id, { timeoutMs: 115_000 })
+      const lines = [docSummary(current)]
+      const preview = previewBlocks(current)
+      if (preview !== '') lines.push('', preview)
+      if (current.status === 'done' || current.status === 'partial') {
+        lines.push('', '可在侧栏“双语阅读”里打开对照视图，或导出双语 Markdown。')
+      }
+      return { text: lines.join('\n') }
     },
   })
 

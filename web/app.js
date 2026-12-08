@@ -42,6 +42,8 @@ const state = {
   inboxAvailable: false,
   restoreUntil: 0,
   warningIndex: -1,
+  file: null,
+  stats: null,
 }
 
 function applyFontScale(scale, persist = true) {
@@ -140,6 +142,16 @@ const els = {
   termTarget: $('#term-target'),
   termNote: $('#term-note'),
   glossaryNotice: $('#glossary-notice'),
+  fileWrap: $('#file-input-wrap'),
+  filePick: $('#file-pick'),
+  fileName: $('#file-name'),
+  fileInput: $('#file-input'),
+  engineHint: $('#engine-hint'),
+  statsBtn: $('#stats-btn'),
+  statsBadge: $('#stats-badge'),
+  statsDialog: $('#stats-dialog'),
+  statsClose: $('#stats-close'),
+  statsList: $('#stats-list'),
 }
 
 function escapeHtml(value) {
@@ -156,10 +168,12 @@ function escapeAttr(value) {
 
 async function api(path, options = {}) {
   const headers = { ...(options.headers ?? {}) }
-  let body
-  if (options.body !== undefined) {
+  let body = options.body
+  // A File/Blob is sent as-is (the import route reads the raw body); anything
+  // else is JSON. A caller that passes a raw string body sets its own type.
+  if (body !== undefined && typeof body !== 'string' && !(body instanceof Blob)) {
     headers['content-type'] = 'application/json'
-    body = JSON.stringify(options.body)
+    body = JSON.stringify(body)
   }
   const response = await fetch(`${API}${path}`, { ...options, headers, body })
   const data = await response.json().catch(() => ({}))
@@ -199,31 +213,89 @@ function showGlossaryNotice(message, isError = false) {
   els.glossaryNotice.classList.toggle('error', isError)
 }
 
+function submitLabel() {
+  if (state.composerMode === 'text') return '翻译文本'
+  if (state.composerMode === 'file') return '上传并翻译'
+  return '读取并翻译'
+}
+
 function setBusy(busy) {
   state.busy = busy
   els.readBtn.disabled = busy
-  els.readBtn.textContent = busy
-    ? '处理中…'
-    : state.composerMode === 'text' ? '翻译文本' : '读取并翻译'
+  els.readBtn.textContent = busy ? '处理中…' : submitLabel()
 }
 
 function setComposerMode(mode) {
-  if (mode !== 'url' && mode !== 'text') return
+  if (mode !== 'url' && mode !== 'text' && mode !== 'file') return
   state.composerMode = mode
   const isUrl = mode === 'url'
   els.url.hidden = !isUrl
   els.url.required = isUrl
-  els.text.hidden = isUrl
-  els.text.required = !isUrl
+  els.text.hidden = mode !== 'text'
+  els.text.required = mode === 'text'
+  els.fileWrap.hidden = mode !== 'file'
   for (const button of els.composerModes) {
     const active = button.dataset.composeMode === mode
     button.classList.toggle('active', active)
     button.setAttribute('aria-pressed', String(active))
   }
-  els.readBtn.textContent = isUrl ? '读取并翻译' : '翻译文本'
+  els.readBtn.textContent = submitLabel()
   showNotice('')
-  const field = isUrl ? els.url : els.text
+  const field = isUrl ? els.url : mode === 'text' ? els.text : els.filePick
   field.focus()
+}
+
+function formatNumber(value) {
+  return Number(value ?? 0).toLocaleString('zh-CN')
+}
+
+function engineLabel(engine) {
+  if (engine === null || engine === undefined) return '未知'
+  if (engine.available !== true) return `不可用（${engine.error ?? '未配置'}）`
+  if (engine.kind === 'openai') return `OpenAI 兼容 · ${engine.model || '未指定模型'}`
+  return 'DSH 默认模型'
+}
+
+function renderStats(stats) {
+  state.stats = stats
+  const tokens = stats?.tokens ?? {}
+  const cache = stats?.cache ?? {}
+  const calls = tokens.calls ?? 0
+  const total = tokens.totalTokens ?? 0
+  const hitRate = Math.round((cache.hitRate ?? 0) * 100)
+  els.statsBadge.textContent = calls === 0 ? '0' : formatNumber(total)
+  const rows = [
+    ['引擎', engineLabel(stats?.engine)],
+    ['模型调用', `${formatNumber(calls)} 次`],
+    ['输入 token', formatNumber(tokens.inputTokens)],
+    ['输出 token', formatNumber(tokens.outputTokens)],
+    ['合计 token', formatNumber(total)],
+    ['缓存条目', formatNumber(cache.size)],
+    ['缓存命中率', `${hitRate}%（命中 ${formatNumber(cache.hits)} / 未命中 ${formatNumber(cache.misses)}）`],
+    ['术语', `${formatNumber(stats?.glossary)} 条`],
+  ]
+  els.statsList.innerHTML = rows
+    .map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`)
+    .join('')
+  els.engineHint.hidden = stats?.engine === null || stats?.engine === undefined
+  if (els.engineHint.hidden !== true) {
+    els.engineHint.textContent = `翻译引擎：${engineLabel(stats.engine)}`
+    els.engineHint.classList.toggle('error', stats.engine.available !== true)
+  }
+}
+
+async function refreshStats() {
+  try {
+    const stats = await api('/stats')
+    renderStats(stats)
+  } catch {
+    // The badge is advisory; a failed poll should not surface a notice.
+  }
+}
+
+async function openStats() {
+  await refreshStats()
+  els.statsDialog.showModal()
 }
 
 function renderDocs() {
@@ -741,7 +813,7 @@ function isEditableTarget(target) {
 }
 
 function anyDialogOpen() {
-  return [els.glossaryDialog, els.tocDialog, els.helpDialog].some(dialog => dialog.open)
+  return [els.glossaryDialog, els.tocDialog, els.helpDialog, els.statsDialog].some(dialog => dialog.open)
 }
 
 function updateActiveDocItem(doc) {
@@ -766,12 +838,14 @@ function renderDocChrome() {
   els.docView.hidden = false
   els.title.textContent = doc.title
   const stats = doc.stats ?? {}
+  const sourceLabel = { pdf: 'PDF', docx: 'DOCX', text: '文本', paste: '粘贴' }[doc.source] ?? ''
   const meta = [
-    doc.siteName,
+    doc.siteName || sourceLabel,
     doc.targetLang,
     `${stats.done ?? 0}/${stats.translatable ?? 0} 段`,
     `缓存 ${stats.cached ?? 0}`,
     `请求 ${stats.requests ?? 0}`,
+    stats.tokens?.totalTokens ? `token ${stats.tokens.totalTokens}` : '',
   ].filter(Boolean)
   els.meta.textContent = meta.join(' · ')
   const percent = Math.round((doc.progress ?? 0) * 100)
@@ -846,17 +920,18 @@ function setView(view) {
   scheduleFindRefresh()
 }
 
-async function startDoc(path, body, progressNotice) {
+async function startDoc(path, body, progressNotice, options = {}) {
   setBusy(true)
   showNotice(progressNotice)
   const generation = openGeneration
   try {
-    const data = await api(path, { method: 'POST', body })
+    const data = await api(path, { method: 'POST', body, ...options })
     showNotice('已开始翻译，完成后会自动刷新。')
     await loadDocs()
     // Do not yank the reader back if the user opened another document while
     // the request was in flight; the new document is still in the sidebar.
     if (generation === openGeneration) await openDoc(data.doc.id)
+    void refreshStats()
     return true
   } catch (error) {
     showNotice(error instanceof Error ? error.message : String(error), true)
@@ -873,6 +948,29 @@ function startRead(url) {
 async function startText(text) {
   const started = await startDoc('/read-text', { text, targetLang: els.lang.value }, '正在准备文本…')
   if (started) els.text.value = ''
+}
+
+/**
+ * Upload the selected file as a raw body. The filename travels in the query
+ * string; the server infers the converter from its extension.
+ */
+async function startFile(file) {
+  const query = new URLSearchParams({ filename: file.name, targetLang: els.lang.value })
+  const started = await startDoc(`/import?${query}`, undefined, `正在解析 ${file.name}…`, {
+    headers: { 'content-type': file.type || 'application/octet-stream' },
+    body: file,
+  })
+  if (started) {
+    state.file = null
+    els.fileInput.value = ''
+    els.fileName.textContent = '未选择文件'
+  }
+}
+
+function chooseFile(file) {
+  state.file = file ?? null
+  els.fileName.textContent = file === null ? '未选择文件' : `${file.name}（${Math.max(1, Math.round(file.size / 1024))} KB）`
+  showNotice('')
 }
 
 async function retryDoc() {
@@ -973,9 +1071,10 @@ async function init() {
     els.lang.value = health.targetLang
     els.glossaryCount.textContent = String(health.glossary)
     els.aiHint.textContent = health.ai
-      ? '使用 DSH 默认模型翻译；内容、术语表和缓存都保存在本机。'
-      : '没有检测到可用的 DSH 默认模型；配置模型后才能翻译，已翻译的文档仍可浏览。'
+      ? '内容、术语表和缓存都保存在本机；只翻译正文，代码、公式和链接保持原样。'
+      : '没有检测到可用的翻译引擎；配置模型或 OpenAI 兼容端点后才能翻译，已翻译的文档仍可浏览。'
     els.aiHint.classList.toggle('error', health.ai !== true)
+    els.statsBadge.textContent = formatNumber(health.tokens?.totalTokens ?? 0)
   } catch (error) {
     els.aiHint.textContent = `无法连接插件：${error instanceof Error ? error.message : String(error)}`
     els.aiHint.classList.add('error')
@@ -985,6 +1084,7 @@ async function init() {
   } catch {
     els.docs.innerHTML = '<p class="sidebar-empty">读取最近文档失败。</p>'
   }
+  void refreshStats()
   const params = new URLSearchParams(location.search)
   const requestedDoc = params.get('doc')
   if (requestedDoc !== null && requestedDoc.trim() !== '') {
@@ -1027,9 +1127,27 @@ els.form.addEventListener('submit', event => {
     void startText(text)
     return
   }
+  if (state.composerMode === 'file') {
+    if (state.file === null) {
+      showNotice('请先选择一个 PDF、DOCX 或 Markdown 文件。', true)
+      return
+    }
+    void startFile(state.file)
+    return
+  }
   const url = els.url.value.trim()
   if (url === '') return
   void startRead(url)
+})
+
+els.filePick.addEventListener('click', () => els.fileInput.click())
+els.fileInput.addEventListener('change', () => {
+  chooseFile(els.fileInput.files?.[0] ?? null)
+})
+els.statsBtn.addEventListener('click', () => void openStats())
+els.statsClose.addEventListener('click', () => els.statsDialog.close())
+els.statsDialog.addEventListener('click', event => {
+  if (event.target === els.statsDialog) els.statsDialog.close()
 })
 
 for (const button of els.composerModes) {
@@ -1141,7 +1259,7 @@ document.addEventListener('keydown', event => {
     // Close the topmost surface first; browsers also handle Escape for native
     // dialogs, so closing here is idempotent.
     if (anyDialogOpen()) {
-      for (const dialog of [els.helpDialog, els.tocDialog, els.glossaryDialog]) {
+      for (const dialog of [els.helpDialog, els.statsDialog, els.tocDialog, els.glossaryDialog]) {
         if (dialog.open) {
           dialog.close()
           break
