@@ -838,7 +838,7 @@ function renderDocChrome() {
   els.docView.hidden = false
   els.title.textContent = doc.title
   const stats = doc.stats ?? {}
-  const sourceLabel = { pdf: 'PDF', docx: 'DOCX', text: '文本', paste: '粘贴' }[doc.source] ?? ''
+  const sourceLabel = { pdf: 'PDF', docx: 'DOCX', pptx: 'PPTX', epub: 'EPUB', text: '文本', paste: '粘贴' }[doc.source] ?? ''
   const meta = [
     doc.siteName || sourceLabel,
     doc.targetLang,
@@ -1129,7 +1129,7 @@ els.form.addEventListener('submit', event => {
   }
   if (state.composerMode === 'file') {
     if (state.file === null) {
-      showNotice('请先选择一个 PDF、DOCX 或 Markdown 文件。', true)
+      showNotice('请先选择一个 PDF、DOCX、PPTX、EPUB 或 Markdown 文件。', true)
       return
     }
     void startFile(state.file)

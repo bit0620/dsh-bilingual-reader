@@ -127,7 +127,7 @@ export class BilingualStore {
   }
 
   /**
-   * Import an uploaded PDF/DOCX/Markdown file into a bilingual document.
+   * Import an uploaded PDF/DOCX/PPTX/EPUB/Markdown file into a bilingual document.
    * @param {{ filename: string, data: Uint8Array }} upload
    * @param {{ targetLang?: string }} options
    */

@@ -159,9 +159,9 @@ export function registerTools(ctx, { store }) {
   ctx.tools.register({
     name: 'bilingual_translate_document',
     description:
-      '翻译本机上的一个 PDF / DOCX / Markdown / 纯文本文件，保存为双语阅读文档并返回进度与译文预览。' +
-      '当用户说“翻译这份 PDF / 把这个 Word 文档翻成中文”并给出文件路径时使用。' +
-      '相对路径按当前工作目录解析；只支持 .pdf / .docx / .md / .markdown / .txt。' +
+      '翻译本机上的一个 PDF / DOCX / PPTX / EPUB / Markdown / 纯文本文件，保存为双语阅读文档并返回进度与译文预览。' +
+      '当用户说“翻译这份 PDF / 把这个 Word 文档或 PPT 翻成中文”并给出文件路径时使用。' +
+      '相对路径按当前工作目录解析；只支持 .pdf / .docx / .pptx / .epub / .md / .markdown / .txt。' +
       '默认等待翻译完成（最多约 2 分钟）；长文档可传 wait=false，再用 bilingual_status 查询。',
     parameters: {
       type: 'object',

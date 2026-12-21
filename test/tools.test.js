@@ -91,13 +91,24 @@ test('translate_document reads a DOCX fixture and keeps its title', async () => 
   })
 })
 
+test('translate_document reads a PPTX fixture and keeps slide anchors', async () => {
+  await withTools(async ({ tools }) => {
+    const file = fileURLToPath(new URL('./fixtures/slides.pptx', import.meta.url))
+    const result = await tools.get('bilingual_translate_document').execute({ path: file }, {})
+    assert.match(result.text, /《Sample Deck》/)
+    assert.match(result.text, /来源：本地文件 slides\.pptx/)
+    assert.match(result.text, /状态：已完成/)
+    assert.match(result.text, /Quarterly Review/)
+  })
+})
+
 test('translate_document rejects a missing file and an unsupported kind', async () => {
   await withTools(async ({ tools, dir }) => {
     const tool = tools.get('bilingual_translate_document')
     await assert.rejects(tool.execute({ path: join(dir, 'nope.pdf') }, {}), /找不到文件/)
-    const slides = join(dir, 'slides.pptx')
-    await writeFile(slides, 'x', 'utf8')
-    await assert.rejects(tool.execute({ path: slides }, {}), /只支持/)
+    const sheet = join(dir, 'sheet.xlsx')
+    await writeFile(sheet, 'x', 'utf8')
+    await assert.rejects(tool.execute({ path: sheet }, {}), /只支持/)
     await assert.rejects(tool.execute({}, {}), /需要非空的 path/)
   })
 })

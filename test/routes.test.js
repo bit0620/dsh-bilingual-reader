@@ -329,13 +329,32 @@ test('import accepts a raw PDF body and keeps page anchors', async () => {
   })
 })
 
+test('import accepts a raw PPTX body and keeps slide anchors', async () => {
+  await withServer(async ({ store, port }) => {
+    const bytes = await readFile(new URL('./fixtures/slides.pptx', import.meta.url))
+    const imported = await request(port, `${PREFIX}/api/import?filename=slides.pptx&targetLang=zh-CN`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/vnd.openxmlformats-officedocument.presentationml.presentation' },
+      raw: bytes,
+    })
+    assert.equal(imported.status, 200)
+    assert.equal(imported.body.doc.source, 'pptx')
+    const done = await store.waitForJob(imported.body.doc.id, { timeoutMs: 10_000 })
+    assert.ok(['done', 'partial'].includes(done.status))
+    const got = await request(port, `${PREFIX}/api/docs/${imported.body.doc.id}`)
+    assert.equal(got.body.doc.meta.source, 'pptx')
+    assert.equal(got.body.doc.meta.slides, 2)
+    assert.match(got.body.doc.blocks[0].originalHtml, /第 1 页/)
+  })
+})
+
 test('import rejects a missing filename and an unsupported extension', async () => {
   await withServer(async ({ port }) => {
     const noName = await request(port, `${PREFIX}/api/import`, { method: 'POST', raw: Buffer.from('x') })
     assert.equal(noName.status, 400)
     assert.match(noName.body.error, /缺少 filename/)
 
-    const badKind = await request(port, `${PREFIX}/api/import?filename=slides.pptx`, {
+    const badKind = await request(port, `${PREFIX}/api/import?filename=sheet.xlsx`, {
       method: 'POST',
       raw: Buffer.from('x'),
     })
@@ -408,7 +427,7 @@ test('health and stats report the engine and token tally', async () => {
   await withServer(async ({ port }) => {
     const health = await request(port, `${PREFIX}/api/health`)
     assert.equal(health.status, 200)
-    assert.equal(health.body.version, '0.3.0')
+    assert.equal(health.body.version, '0.4.0')
     // This fixture store is built without an engine, so describe() is absent.
     assert.equal(health.body.engine, null)
     assert.equal(typeof health.body.tokens.totalTokens, 'number')

@@ -6,7 +6,7 @@ import { sha256 } from './util.js'
 
 export const PREFIX = '/dsh-bilingual-reader'
 const API_PREFIX = `${PREFIX}/api`
-const VERSION = '0.3.0'
+const VERSION = '0.4.0'
 
 const STATIC_FILES = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],

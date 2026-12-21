@@ -8,7 +8,9 @@
 URL ──fetchHtml──> HTML ──Readability + Turndown──> Markdown
                                                        ▲
 PDF  ──unpdf（按页）──────────────────────────────────┤
-DOCX ──mammoth ──> HTML ──Turndown────────────────────┘
+DOCX ──mammoth ──> HTML ──Turndown────────────────────┤
+PPTX ──jszip（按幻灯片）──> Markdown ─────────────────┤
+EPUB ──jszip（书脊章节）──> XHTML ──Turndown─────────┘
                                                        │
                                                  segmentMarkdown
                                                        │
@@ -32,7 +34,7 @@ DOCX ──mammoth ──> HTML ──Turndown───────────�
 | `src/fetch.js` | 带手动重定向、SSRF 校验、DNS rebinding 防护、字符集检测的抓取 |
 | `src/security.js` | 内网 / 回环 / 链路本地 / CGNAT / IPv6 映射地址判定 |
 | `src/extract.js` | Readability 正文抽取、Turndown Markdown、`renderMarkdown` 安全渲染 |
-| `src/import.js` | PDF（`unpdf`，保留页码锚点）与 DOCX（`mammoth`）转 Markdown |
+| `src/import.js` | PDF（`unpdf`）、DOCX（`mammoth`）、PPTX（`jszip`，幻灯片锚点）与 EPUB（`jszip`，书脊章节）转 Markdown |
 | `src/segment.js` | Markdown 块切分；代码块 / 分隔线 / 纯图片不翻译 |
 | `src/protect.js` | 行内代码、LaTeX、链接 URL、裸 URL、HTML 标签的占位保护与恢复 |
 | `src/terms.js` | 术语匹配：拉丁术语按词边界，CJK 术语按子串 |
@@ -81,6 +83,6 @@ DOCX ──mammoth ──> HTML ──Turndown───────────�
 
 ## 测试
 
-- `npm test`：切分、保护、提示词解析、缓存、术语表、抓取安全、正文抽取、PDF/DOCX 导入、store/translator 集成、Agent 工具。
+- `npm test`：切分、保护、提示词解析、缓存、术语表、抓取安全、正文抽取、PDF/DOCX/PPTX/EPUB 导入、store/translator 集成、Agent 工具。
 - `npm run verify`：本地 HTTP fixture → 抓取 → 翻译 → 导出 → 缓存，端到端检查。
 - CI：Node 22/24 矩阵，`npm ci`、语法检查、构建、测试、verify、`npm pack --dry-run`。

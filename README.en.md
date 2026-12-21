@@ -7,6 +7,7 @@
 [![test](https://github.com/bit0620/dsh-bilingual-reader/actions/workflows/test.yml/badge.svg)](https://github.com/bit0620/dsh-bilingual-reader/actions/workflows/test.yml)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D22.12-2f6f4f)](package.json)
+[![dsh](https://img.shields.io/badge/dsh-0.2.3%2B%20%7C%200.3.0--rc.3%2B-1f6feb)](package.json)
 
 ![Bilingual reader: translation directly under each paragraph, code blocks intact, glossary and cache](docs/demo.jpg)
 
@@ -18,7 +19,7 @@ This plugin replicates the core experience of Immersive Translate and Read Frog,
 
 - **Bilingual next to the original** — every paragraph keeps its translation underneath; no separate translation window.
 - **Translation in the conversation** — right-click a selection in an assistant reply to translate it, then copy it or insert it into the composer; each reply also has its own **译** button so you translate only what you want, and the original always stays.
-- **Web page, text or document** — fetch a public article, switch to **Paste text** when a login wall or SPA blocks extraction, or upload a PDF / DOCX / Markdown file with page and heading anchors kept.
+- **Web page, text or document** — fetch a public article, switch to **Paste text** when a login wall or SPA blocks extraction, or upload a PDF / DOCX / PPTX / EPUB / Markdown file; PDF and PPTX keep page anchors, DOCX keeps heading levels and tables, and EPUB imports its chapters in spine order.
 - **Read while it translates** — finished paragraphs appear in place, and progress updates replace only the blocks that changed, so your scroll position stays put.
 - **Structure preserved** — code blocks, inline code, LaTeX, link URLs, tables and heading levels are protected; dropped tokens are detected and retried.
 - **Token-efficient** — blocks are batched into one request; translations are cached by `original + target language + glossary hash`; the usage panel shows model calls, input/output tokens and the cache hit rate.
@@ -27,7 +28,7 @@ This plugin replicates the core experience of Immersive Translate and Read Frog,
 
 ## Install
 
-Requires **DSH >= 0.2.0 < 0.3.0** and **Node.js >= 22.12**.
+Requires **DSH >= 0.2.3 < 0.4.0 (including 0.3.0-rc.3 prereleases)** and **Node.js >= 22.12**.
 
 From npm:
 
@@ -59,7 +60,7 @@ Restart DSH and open **Bilingual Reader** in the sidebar. The plugin uses the **
 
 ### Sidebar
 
-Paste a public article URL, choose the target language (Simplified Chinese, Traditional Chinese, English, Japanese, Korean) and click **Read and translate**. If a page cannot be extracted, switch to **Paste text** and translate Markdown or plain text directly; or switch to **Upload document** and pick a PDF, DOCX, Markdown or plain-text file. PDFs get a `## 第 N 页` anchor per page (the reader's page-heading format, kept in the Chinese UI); DOCX keeps heading levels, lists, tables and bold text. Both stay fully viewable, searchable and exportable.
+Paste a public article URL, choose the target language (Simplified Chinese, Traditional Chinese, English, Japanese, Korean) and click **Read and translate**. If a page cannot be extracted, switch to **Paste text** and translate Markdown or plain text directly; or switch to **Upload document** and pick a PDF, DOCX, PPTX, EPUB, Markdown or plain-text file. PDFs get a `## 第 N 页` anchor per page and PPTX presentations one per slide (the reader's page-heading format, kept in the Chinese UI); PPTX also keeps titles, bullets and tables, DOCX keeps heading levels, lists, tables and bold text, and EPUB imports chapters in spine order. Every format stays fully viewable, searchable and exportable.
 
 - **Usage** — the top-bar **Usage** button shows the engine, model calls, input/output/total tokens, cache entries and hit rate, plus the glossary count.
 
@@ -90,13 +91,13 @@ The command returns a document id immediately; translation continues in the back
 | --- | --- |
 | `bilingual_read_url` | Fetch a public page, extract the article, translate and store a bilingual document; waits by default, `wait=false` for long reads |
 | `bilingual_translate` | Translate Markdown/plain text; `bilingual=true` returns original + translation |
-| `bilingual_translate_document` | Translate a local PDF / DOCX / Markdown / text file; waits by default, `wait=false` for long documents |
+| `bilingual_translate_document` | Translate a local PDF / DOCX / PPTX / EPUB / Markdown / text file; waits by default, `wait=false` for long documents |
 | `bilingual_status` | Show progress, failed blocks and partial translations |
 | `bilingual_glossary` | List, add or remove glossary terms |
 
 ## How it works
 
-1. `fetchHtml` fetches the page with manual redirects, per-hop SSRF checks, DNS-rebinding protection and GBK/Big5 charset detection. Uploaded PDFs are text-extracted per page with `unpdf`; DOCX goes through `mammoth` and the same Turndown rules.
+1. `fetchHtml` fetches the page with manual redirects, per-hop SSRF checks, DNS-rebinding protection and GBK/Big5 charset detection. Uploaded PDFs are text-extracted per page with `unpdf`; DOCX goes through `mammoth` and the same Turndown rules. PPTX and EPUB are unpacked with `jszip`: PPTX reads DrawingML text runs and tables in slide order, while EPUB follows the OPF spine and converts each XHTML chapter to Markdown.
 2. Readability extracts the article; Turndown converts it to Markdown.
 3. `segmentMarkdown` splits it into blocks: headings, paragraphs, lists, tables and quotes are translatable; code fences, rules and image-only blocks are skipped.
 4. `protectInline` replaces inline code, LaTeX, link URLs, bare URLs and HTML tags with `⟦n⟧` tokens.
@@ -140,7 +141,7 @@ The command returns a document id immediately; translation continues in the back
 ## Limitations
 
 - Public pages only; login walls, SPAs and anti-bot pages may fail extraction. Switch to **Paste text** to translate the body directly.
-- Documents: PDF / DOCX / Markdown / plain text. PPTX, EPUB and scanned PDFs (OCR) are not supported.
+- Documents: PDF / DOCX / PPTX / EPUB / Markdown / plain text. Scanned PDFs (OCR) are not supported.
 - In-conversation translation is **opt-in per reply**: nothing is translated automatically and the original is never rewritten.
 - Translation quality depends on the DSH default model; malformed batch responses fall back to single blocks.
 - Cache entries are shared across documents; changing the glossary produces new cache keys.
@@ -149,7 +150,7 @@ The command returns a document id immediately; translation continues in the back
 
 **Does this conflict with `dsh-reading-inbox`?** No. The inbox saves, organizes, searches and annotates; the bilingual reader fetches the article, translates it and shows the parallel text. With both installed, web documents get a **Save to reading inbox** action.
 
-**What content is supported?** Public web pages, pasted Markdown/plain text, and PDF, DOCX and Markdown files. PPTX, EPUB and scanned PDFs are not supported.
+**What content is supported?** Public web pages, pasted Markdown/plain text, and PDF, DOCX, PPTX, EPUB and Markdown files. Scanned PDFs are not supported.
 
 **Does it conflict with `dsh-think-translate` / `dsh-bilingual`?** No, and it does not duplicate them. Those translate whole replies automatically; this plugin translates nothing until you click **译** on one reply, and it shares the reader's glossary and cache. Plain selection belongs to `dsh-message-quotes`; this plugin only takes over the context menu when text is selected.
 
@@ -163,8 +164,8 @@ The command returns a document id immediately; translation continues in the back
 
 ```sh
 npm install
-npm test          # 92 tests: segmentation, reply chunking, protection, prompts, cache, glossary and term matching, quality checks, security, store/translator, job lifecycle, HTTP routes, PDF/DOCX import, agent tools
-npm run verify    # local HTTP fixture → fetch → translate → export → cache; also selection translation, PDF/DOCX import and token accounting
+npm test          # 98 tests: segmentation, reply chunking, protection, prompts, cache, glossary and term matching, quality checks, security, store/translator, job lifecycle, HTTP routes, PDF/DOCX/PPTX/EPUB import, agent tools
+npm run verify    # local HTTP fixture → fetch → translate → export → cache; also selection translation, PDF/DOCX/PPTX/EPUB import and token accounting
 npm run dev       # local UI with a demo model: http://127.0.0.1:4183/dsh-bilingual-reader/
 ```
 
@@ -182,6 +183,7 @@ Product shape inspired by [Immersive Translate](https://github.com/immersive-tra
 
 ## Release notes
 
+- [v0.4.0](docs/release-v0.4.0.md): PPTX and EPUB import (slide anchors, titles, bullets and tables; EPUB chapters in spine order) and `engines.dsh` tightened to `>=0.2.3`.
 - [v0.3.0](docs/release-v0.3.0.md): in-conversation selection and per-reply translation, PDF/DOCX import, a usage panel (tokens and cache hit rate), and the `bilingual_translate_document` tool.
 - [v0.2.2](docs/release-v0.2.2.md): find-in-document, outline and review navigation, keyboard shortcuts, plus fixes for polling races, inherited scroll and deep-link syncing.
 - [v0.2.1](docs/release-v0.2.1.md): fixes for currency/inequality/nested protected fragments, misaligned batch translations, poisoned cache reuse, and retry/delete during a running job; 62 tests.

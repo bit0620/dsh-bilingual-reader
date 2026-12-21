@@ -60,6 +60,14 @@ try {
     filename: 'sample.docx',
     data: await readFile(new URL('../test/fixtures/sample.docx', import.meta.url)),
   })
+  const pptx = await importDocument({
+    filename: 'slides.pptx',
+    data: await readFile(new URL('../test/fixtures/slides.pptx', import.meta.url)),
+  })
+  const epub = await importDocument({
+    filename: 'book.epub',
+    data: await readFile(new URL('../test/fixtures/book.epub', import.meta.url)),
+  })
   const imported = await store.createDocFromFile({ filename: 'sample.md', data: Buffer.from('# Imported\n\nBody text.') })
   await store.startJob(imported)
   const importedDone = await store.waitForJob(imported.id, { timeoutMs: 20_000 })
@@ -76,6 +84,8 @@ try {
     plainCached: (await store.translatePlain('Hello world.')).cached === true,
     pdf: pdf.meta.source === 'pdf' && /第 1 页/.test(pdf.markdown),
     docx: docx.meta.source === 'docx' && /Document title/.test(docx.markdown),
+    pptx: pptx.meta.source === 'pptx' && /第 2 页/.test(pptx.markdown) && /Quarterly Review/.test(pptx.markdown),
+    epub: epub.meta.source === 'epub' && /Chapter Two/.test(epub.markdown) && !epub.markdown.includes('Nav'),
     import: importedDone.status === 'done' && importedDone.meta.source === 'text',
     tokens: stats.tokens.calls > 0 && stats.tokens.totalTokens > 0,
   }
