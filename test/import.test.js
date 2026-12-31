@@ -17,6 +17,8 @@ test('documentKind recognizes the supported uploads', () => {
   assert.equal(documentKind('b.docx'), 'docx')
   assert.equal(documentKind('f.pptx'), 'pptx')
   assert.equal(documentKind('f.EPUB'), 'epub')
+  assert.equal(documentKind('saved.html'), 'html')
+  assert.equal(documentKind('saved.HTM'), 'html')
   assert.equal(documentKind('c.md'), 'text')
   assert.equal(documentKind('d.markdown'), 'text')
   assert.equal(documentKind('e.txt'), 'text')
@@ -51,10 +53,20 @@ test('imports plain text and derives a title from the first line', async () => {
   assert.equal(result.markdown, '# Notes\n\nSome body text.\n')
 })
 
+test('imports a local HTML page through the article extractor', async () => {
+  const html = `<!doctype html><html><head><title>Saved article</title></head><body>
+    <article><h1>Saved article</h1><p>This is a saved page with enough text for Readability to extract the article body.</p></article>
+  </body></html>`
+  const result = await importDocument({ filename: 'saved.html', data: Buffer.from(html) })
+  assert.equal(result.meta.source, 'html')
+  assert.equal(result.title, 'Saved article')
+  assert.match(result.markdown, /This is a saved page/)
+})
+
 test('rejects unsupported and unreadable uploads', async () => {
   await assert.rejects(
     importDocument({ filename: 'sheet.xlsx', data: Buffer.from('x') }),
-    /只支持 PDF、DOCX、PPTX、EPUB、Markdown 和纯文本文件/,
+    /只支持 PDF、DOCX、PPTX、EPUB、HTML、Markdown 和纯文本文件/,
   )
   await assert.rejects(
     importDocument({ filename: 'fake.txt', data: Buffer.from([0x00, 0x01, 0xff, 0xfe, 0x00]) }),

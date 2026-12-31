@@ -16,12 +16,13 @@
 import { extname, posix } from 'node:path'
 import iconv from 'iconv-lite'
 import { parseHTML } from 'linkedom'
-import { createTurndown } from './extract.js'
+import { createTurndown, parseArticle } from './extract.js'
 
 const PDF_EXTENSIONS = new Set(['.pdf'])
 const DOCX_EXTENSIONS = new Set(['.docx'])
 const PPTX_EXTENSIONS = new Set(['.pptx'])
 const EPUB_EXTENSIONS = new Set(['.epub'])
+const HTML_EXTENSIONS = new Set(['.html', '.htm'])
 
 /**
  * A rejected upload: unsupported type, binary noise, empty text layer. These
@@ -42,6 +43,7 @@ export function documentKind(filename) {
   if (DOCX_EXTENSIONS.has(extension)) return 'docx'
   if (PPTX_EXTENSIONS.has(extension)) return 'pptx'
   if (EPUB_EXTENSIONS.has(extension)) return 'epub'
+  if (HTML_EXTENSIONS.has(extension)) return 'html'
   if (extension === '.md' || extension === '.markdown' || extension === '.txt') return 'text'
   return null
 }
@@ -471,7 +473,7 @@ async function epubToMarkdown(data) {
 export async function importDocument({ filename, data }) {
   const kind = documentKind(filename)
   if (kind === null) {
-    throw new ImportError('只支持 PDF、DOCX、PPTX、EPUB、Markdown 和纯文本文件')
+    throw new ImportError('只支持 PDF、DOCX、PPTX、EPUB、HTML、Markdown 和纯文本文件')
   }
   if (kind === 'pdf') {
     const result = await pdfToMarkdown(data)
@@ -488,6 +490,17 @@ export async function importDocument({ filename, data }) {
   if (kind === 'epub') {
     const result = await epubToMarkdown(data)
     return { ...result, title: result.title || filename.replace(/\.epub$/i, '') }
+  }
+  if (kind === 'html') {
+    const html = decodeText(data)
+    if (html.includes('\u0000')) throw new ImportError('这个文件看起来不是文本（包含二进制内容）')
+    const result = parseArticle(html)
+    if (!result.ok) throw new ImportError(result.reason || '这个 HTML 没有可提取的正文')
+    return {
+      markdown: result.markdown,
+      title: result.title || filename.replace(/\.html?$/i, ''),
+      meta: { source: 'html' },
+    }
   }
   const text = decodeText(data)
   // A binary file renamed to .txt decodes to replacement characters and NULs;
